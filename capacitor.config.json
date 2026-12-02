@@ -1,0 +1,8 @@
+{
+  "appId": "de.wellenklang.app",
+  "appName": "Wellenklang",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}

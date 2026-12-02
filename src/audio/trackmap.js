@@ -1,0 +1,176 @@
+// Analysiert einen kompletten Song vorab und erzeugt eine "Streckenkarte":
+// Energieverlauf, Bass-Einsätze (Beats) mit Stärke und große Momente (Drops).
+// Damit kann der Visualizer Rampen so platzieren, dass der Sprung genau auf
+// dem Beat passiert.
+
+const SR = 22050;
+const HOP = 512;
+
+export async function analyzeTrack(arrayBuffer) {
+  const ctx = new OfflineAudioContext(1, 1, SR);
+  const buf = await ctx.decodeAudioData(arrayBuffer.slice(0));
+  const n = buf.length;
+  const mono = new Float32Array(n);
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < n; i++) mono[i] += d[i] / buf.numberOfChannels;
+  }
+  const frames = Math.floor(n / HOP);
+  const dt = HOP / buf.sampleRate;
+  const rms = new Float32Array(frames);
+  const bass = new Float32Array(frames);
+  const high = new Float32Array(frames);
+
+  // Einfache Filter: Tiefpass (~150 Hz) für Bass, Differenz für Höhen
+  const a = Math.exp((-2 * Math.PI * 150) / buf.sampleRate);
+  let lp = 0, lp2 = 0, prev = 0;
+  for (let f = 0; f < frames; f++) {
+    let sr = 0, sb = 0, sh = 0;
+    for (let k = 0; k < HOP; k++) {
+      const x = mono[f * HOP + k];
+      lp = (1 - a) * x + a * lp;
+      lp2 = (1 - a) * lp + a * lp2;
+      const hp = x - prev;
+      prev = x;
+      sr += x * x;
+      sb += lp2 * lp2;
+      sh += hp * hp;
+    }
+    rms[f] = Math.sqrt(sr / HOP);
+    bass[f] = Math.sqrt(sb / HOP);
+    high[f] = Math.sqrt(sh / HOP);
+  }
+
+  const energy = normalize(smooth(rms, Math.round(1.2 / dt)), 0.97);
+  const highN = normalize(smooth(high, Math.round(0.3 / dt)), 0.97);
+
+  // Onset-Funktion: positiver Anstieg der (log-)Bass-Energie + etwas Breitband
+  const onset = new Float32Array(frames);
+  for (let f = 1; f < frames; f++) {
+    const b = Math.log1p(bass[f] * 100) - Math.log1p(bass[f - 1] * 100);
+    const r = Math.log1p(rms[f] * 50) - Math.log1p(rms[f - 1] * 50);
+    onset[f] = Math.max(0, b) + 0.35 * Math.max(0, r);
+  }
+  const win = Math.round(0.5 / dt);
+  const beats = [];
+  let lastBeat = -1e9;
+  for (let f = 2; f < frames - 2; f++) {
+    const v = onset[f];
+    if (v <= 0) continue;
+    let isMax = true;
+    for (let k = -3; k <= 3; k++) if (k && onset[f + k] > v) { isMax = false; break; }
+    if (!isMax) continue;
+    let mean = 0, cnt = 0;
+    for (let k = Math.max(0, f - win); k < Math.min(frames, f + win); k++) { mean += onset[k]; cnt++; }
+    mean /= cnt;
+    if (v > mean * 1.6 + 0.02 && (f - lastBeat) * dt > 0.11) {
+      beats.push({ t: f * dt, v, e: energy[f] });
+      lastBeat = f;
+    }
+  }
+  // Stärke 0..1 über Rangfolge (robust gegen Lautheit)
+  const sorted = beats.map((b) => b.v).sort((x, y) => x - y);
+  for (const b of beats) {
+    const rank = lowerBound(sorted, b.v) / Math.max(1, sorted.length - 1);
+    b.s = Math.min(1, rank * 0.75 + b.e * 0.35);
+  }
+
+  // Drops: Energie springt nach ruhigerem Teil deutlich nach oben
+  const drops = [];
+  const look = Math.round(4 / dt);
+  let lastDrop = -1e9;
+  for (let f = look; f < frames - 1; f++) {
+    let before = 0;
+    for (let k = f - look; k < f - Math.round(0.5 / dt); k++) before += energy[k];
+    before /= look - Math.round(0.5 / dt);
+    if (energy[f] > 0.72 && before < 0.5 && energy[f] - before > 0.3 && (f - lastDrop) * dt > 12) {
+      drops.push(f * dt);
+      lastDrop = f;
+    }
+  }
+
+  return {
+    version: 2,
+    duration: buf.duration,
+    dt,
+    energy: Array.from(energy, (x) => Math.round(x * 1000) / 1000),
+    high: Array.from(highN, (x) => Math.round(x * 1000) / 1000),
+    beats: beats.map((b) => ({ t: Math.round(b.t * 1000) / 1000, s: Math.round(b.s * 1000) / 1000 })),
+    drops,
+  };
+}
+
+function smooth(arr, w) {
+  const out = new Float32Array(arr.length);
+  let acc = 0;
+  const half = Math.max(1, Math.floor(w / 2));
+  for (let i = 0; i < arr.length + half; i++) {
+    if (i < arr.length) acc += arr[i];
+    if (i - 2 * half - 1 >= 0) acc -= arr[i - 2 * half - 1];
+    const c = i - half;
+    if (c >= 0 && c < arr.length) {
+      const lo = Math.max(0, c - half);
+      const hi = Math.min(arr.length - 1, c + half);
+      out[c] = acc / (hi - lo + 1);
+    }
+  }
+  return out;
+}
+
+function normalize(arr, pct) {
+  const s = Array.from(arr).sort((a, b) => a - b);
+  const top = s[Math.floor(s.length * pct)] || 1;
+  const out = new Float32Array(arr.length);
+  for (let i = 0; i < arr.length; i++) out[i] = Math.min(1, arr[i] / (top || 1));
+  return out;
+}
+
+function lowerBound(arr, v) {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (arr[m] < v) lo = m + 1;
+    else hi = m;
+  }
+  return lo;
+}
+
+// Aus der Streckenkarte einen Kurs bauen: Position s(t), Rampen, Bojen.
+export function buildCourse(map, rng) {
+  const { dt, energy, beats } = map;
+  const speedOf = (e) => 7 + 10 * e;
+  const sTable = new Float32Array(energy.length + 1);
+  for (let i = 0; i < energy.length; i++) sTable[i + 1] = sTable[i] + speedOf(energy[i]) * dt;
+
+  const sAt = (t) => {
+    const f = t / dt;
+    if (f <= 0) return f * dt * speedOf(energy[0] || 0);
+    const i = Math.floor(f);
+    if (i >= energy.length) return sTable[energy.length] + (t - energy.length * dt) * speedOf(0.3);
+    return sTable[i] + (f - i) * (sTable[i + 1] - sTable[i]);
+  };
+  const speedAt = (t) => speedOf(energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0);
+
+  const ramps = [];
+  const gates = [];
+  const splashes = [];
+  let busyUntil = -1;
+  let jumpEnd = -1;
+  let lastGate = -1;
+  for (const b of beats) {
+    if (b.t < 2.5) continue;
+    if (b.s > 0.82 && b.t > busyUntil) {
+      const air = 0.45 + 0.55 * b.s;
+      const flip = b.s > 0.95 && rng() < 0.5;
+      ramps.push({ t: b.t, u: sAt(b.t), s: b.s, air, flip, len: 3.2, h: 0.7 + b.s * 0.6 });
+      jumpEnd = b.t + air;
+      busyUntil = jumpEnd + 1.6;
+    } else if (b.s > 0.55 && b.t - lastGate > 0.9 && b.t > jumpEnd + 0.3) {
+      gates.push({ t: b.t, u: sAt(b.t), color: rng.pick(['#ff4d3d', '#ffcc33', '#3ddc84', '#4da6ff']) });
+      lastGate = b.t;
+    } else {
+      splashes.push({ t: b.t, s: b.s });
+    }
+  }
+  return { sAt, speedAt, ramps, gates, splashes, drops: map.drops, energyAt: (t) => energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0, highAt: (t) => map.high[Math.max(0, Math.min(map.high.length - 1, Math.floor(t / dt)))] || 0 };
+}

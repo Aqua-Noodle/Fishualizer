@@ -1,0 +1,58 @@
+name: Android-APK bauen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Web-App bauen
+        run: |
+          npm ci
+          npm run build
+
+      - name: In Android-Projekt kopieren
+        run: npx cap sync android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: APK bauen
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Release veröffentlichen (für den Update-Knopf in der App)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="Wellenklang-build-${BUILD_NUMBER}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$APK"
+          NOTES="$(git log -1 --pretty=%B)"
+          gh release create "build-${BUILD_NUMBER}" "$APK" \
+            --title "Wellenklang Build ${BUILD_NUMBER}" \
+            --notes "$NOTES"

@@ -1,0 +1,41 @@
+<!doctype html><html><body>
+<script type="module">
+import { drawJetski } from '../src/viz/pixelart.js';
+// Zeichnet App-Icon / Splash: Pixel-Jetski auf Low-Poly-Welle im Sonnenuntergang.
+window.render = (w, h, { round = false, fg = false, splash = false } = {}) => {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+  const S = Math.min(w, h);
+  if (!fg) {
+    const grd = g.createLinearGradient(0, 0, 0, h);
+    grd.addColorStop(0, splash ? '#141733' : '#352066'); grd.addColorStop(splash ? 1 : 0.55, splash ? '#352066' : '#e0566b'); if (!splash) grd.addColorStop(1, '#ffb347');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  }
+  const cx = w / 2, cy = h / 2;
+  const unit = fg ? S * 0.62 : S * (splash ? 0.32 : 0.9);
+  // Sonne
+  g.fillStyle = '#ffd36a';
+  g.beginPath(); g.arc(cx + unit * 0.12, cy - unit * 0.12, unit * 0.26, 0, Math.PI * 2); g.fill();
+  g.fillStyle = splash ? '#352066' : '#e0566b';
+  for (let i = 0; i < 4; i++) g.fillRect(cx + unit * -0.16, cy - unit * 0.06 + i * unit * 0.05, unit * 0.56, unit * 0.018 + i * unit * 0.004);
+  // Welle (Low-Poly-Dreiecke)
+  const wy = cy + unit * 0.12;
+  const pts = []; for (let i = 0; i <= 8; i++) pts.push([cx - unit * 0.5 + i * unit / 8, wy + (i % 2 ? -1 : 1) * unit * 0.035]);
+  const cols = ['#2ec4d6', '#1aa0c8', '#0a6aa8', '#2486c4'];
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle = cols[i % 4];
+    g.beginPath(); g.moveTo(...pts[i]); g.lineTo(...pts[i + 1]); g.lineTo(cx - unit * 0.5 + (i + 0.5) * unit / 8, wy + unit * 0.24); g.fill();
+    g.fillStyle = cols[(i + 2) % 4];
+    g.beginPath(); g.moveTo(...pts[i + 1]); g.lineTo(cx - unit * 0.5 + (i + 0.5) * unit / 8, wy + unit * 0.24); g.lineTo(cx - unit * 0.5 + (i + 1.5) * unit / 8, wy + unit * 0.24); g.fill();
+  }
+  if (!splash) { g.fillStyle = '#0a4f86'; g.fillRect(0, wy + unit * 0.24 - 1, w, h); }
+  // Jetski-Sprite (pixelgenau skaliert)
+  const sp = drawJetski('air').toCanvas();
+  const scale = (unit * 0.78) / 56;
+  g.save(); g.translate(cx - unit * 0.04, wy - unit * 0.02); g.rotate(-0.22);
+  g.drawImage(sp, -28 * scale, -36 * scale, 56 * scale, 40 * scale); g.restore();
+  if (round) { const m = document.createElement('canvas'); m.width = w; m.height = h; const mg = m.getContext('2d'); mg.beginPath(); mg.arc(w/2, h/2, w/2, 0, Math.PI*2); mg.clip(); mg.drawImage(c, 0, 0); return m.toDataURL(); }
+  return c.toDataURL();
+};
+window.ready = true;
+</script></body></html>

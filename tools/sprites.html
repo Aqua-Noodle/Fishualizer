@@ -1,0 +1,7 @@
+<!doctype html><html><body style="background:#5a8fc8;margin:0;padding:10px">
+<div id="o"></div>
+<script type="module">
+import * as A from '../src/viz/pixelart.js';
+const items=[A.drawJetski('ride'),A.drawJetski('bob'),A.drawJetski('air'),A.drawJetski('lean'),A.drawGull(0),A.drawGull(1),A.drawDolphin(),A.drawPalm(0),A.drawPalm(1),A.drawMoon(),A.drawFish()];
+for(const it of items){const c=it.toCanvas();c.style.cssText=`width:${it.w*5}px;image-rendering:pixelated;margin:6px;vertical-align:bottom`;document.getElementById('o').appendChild(c);}
+</script></body></html>
