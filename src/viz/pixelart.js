@@ -172,13 +172,13 @@ export const JETSKI_COLORS = {
 
 export function drawJetski(pose = 'ride', colors = JETSKI_COLORS) {
   const c = colors;
-  const p = new PixelCanvas(56, 40);
+  const p = new PixelCanvas(56, 46);
   const bob = pose === 'bob' ? 1 : 0;
   const air = pose === 'air';
   const lean = pose === 'lean' ? 1 : 0;
 
   // --- Rumpf
-  const hy = 26; // Oberkante Rumpf
+  const hy = 32; // Oberkante Rumpf
   p.poly(
     [
       [6, hy + 1], [14, hy], [36, hy - 1], [44, hy], [53, hy + 4],
@@ -209,12 +209,21 @@ export function drawJetski(pose = 'ride', colors = JETSKI_COLORS) {
   p.rect(13, hy - 3, 12, 1, c.seatHi);
 
   // --- Fahrerin (eigener Charakter "Mo")
+  const stand = pose === 'stand';
+  const cheer = pose === 'cheer' || stand;
   const rx = lean;
-  const ry = (air ? -2 : 0) + bob;
-  // Bein: Oberschenkel nach vorn, Unterschenkel nach unten in den Fußraum
-  p.poly([[15 + rx, hy - 9 + ry], [26 + rx, hy - 8 + ry], [27 + rx, hy - 4 + ry], [15 + rx, hy - 3 + ry]], c.suit);
-  p.poly([[23 + rx, hy - 6 + ry], [27 + rx, hy - 6 + ry], [28 + rx, air ? hy - 1 : hy + 1], [24 + rx, air ? hy - 1 : hy + 1]], c.suitShade);
-  p.rect(23 + rx, (air ? hy - 1 : hy + 1) - 1, 6, 2, c.boot);
+  const ry = (air || cheer ? -2 : 0) + bob + (stand ? -4 : 0);
+  if (stand) {
+    // stehend: Beine fast gerade
+    p.poly([[16, hy - 9 + ry], [22, hy - 9 + ry], [24, hy], [19, hy]], c.suit);
+    p.poly([[20, hy - 4], [24, hy - 4], [25, hy], [21, hy]], c.suitShade);
+    p.rect(20, hy - 1, 6, 2, c.boot);
+  } else {
+    // Bein: Oberschenkel nach vorn, Unterschenkel nach unten in den Fußraum
+    p.poly([[15 + rx, hy - 9 + ry], [26 + rx, hy - 8 + ry], [27 + rx, hy - 4 + ry], [15 + rx, hy - 3 + ry]], c.suit);
+    p.poly([[23 + rx, hy - 6 + ry], [27 + rx, hy - 6 + ry], [28 + rx, air ? hy - 1 : hy + 1], [24 + rx, air ? hy - 1 : hy + 1]], c.suitShade);
+    p.rect(23 + rx, (air ? hy - 1 : hy + 1) - 1, 6, 2, c.boot);
+  }
   // Oberkörper mit Schwimmweste, leicht nach vorn geneigt
   p.poly(
     [[14 + rx, hy - 8 + ry], [22 + rx, hy - 8 + ry], [26 + rx * 2, hy - 18 + ry], [18 + rx * 2, hy - 19 + ry]],
@@ -226,11 +235,18 @@ export function drawJetski(pose = 'ride', colors = JETSKI_COLORS) {
   p.rect(20 + rx * 2, hy - 11 + ry, 2, 1, c.seat);
   // Arm zum Lenker
   const sx = 23 + rx * 2, sy = hy - 16 + ry;
-  const hx = air ? 33 : 32, hyy = hy - 12;
-  const ex = (sx + hx) / 2 + 1, ey = Math.max(sy, hyy) + 2;
-  p.line(sx, sy, ex, ey, c.suit, 3);
-  p.line(ex, ey, hx, hyy, c.suit, 2);
-  p.rect(hx, hyy - 1, 2, 2, c.skin);
+  if (cheer) {
+    // Arm jubelnd nach oben
+    p.line(sx, sy, sx + 3, sy - 5, c.suit, 3);
+    p.line(sx + 3, sy - 5, sx + 4, sy - 10, c.suit, 2);
+    p.rect(sx + 3, sy - 12, 3, 3, c.skin);
+  } else {
+    const hx = air ? 33 : 32, hyy = hy - 12;
+    const ex = (sx + hx) / 2 + 1, ey = Math.max(sy, hyy) + 2;
+    p.line(sx, sy, ex, ey, c.suit, 3);
+    p.line(ex, ey, hx, hyy, c.suit, 2);
+    p.rect(hx, hyy - 1, 2, 2, c.skin);
+  }
   // Kopf mit Helm
   const kx = 22 + rx * 2, ky = hy - 23 + ry;
   p.rect(kx - 1, ky + 3, 3, 2, c.skin); // Hals
@@ -369,5 +385,79 @@ export function drawFish() {
     '....ooo...',
   ], { y: '#ff9f2e', o: '#ffcf4a', w: '#13152a' });
   p.outline(OUT);
+  return p;
+}
+
+// ---------------------------------------------------------------- Labyrinth-Entdeckerin (von vorn, 2 Lauf-Frames)
+export function drawExplorer(frame = 0) {
+  const p = new PixelCanvas(16, 22);
+  const step = frame % 2;
+  const C = JETSKI_COLORS;
+  // Beine
+  p.rect(5, 16, 2, 4 - step, C.suitShade);
+  p.rect(9, 16, 2, 3 + step, C.suitShade);
+  p.rect(4, 20 - step, 3, 2, C.boot);
+  p.rect(9, 19 + step, 3, 2, C.boot);
+  // Körper mit Weste
+  p.rect(4, 9, 8, 8, C.vest);
+  p.rect(4, 9, 2, 8, C.vestShade);
+  p.rect(7, 11, 2, 1, C.seat);
+  p.rect(7, 14, 2, 1, C.seat);
+  // Arme schwingen
+  p.rect(2, 10 + step, 2, 5, C.suit);
+  p.rect(12, 11 - step, 2, 5, C.suit);
+  p.rect(2, 15 + step, 2, 1, C.skin);
+  p.rect(12, 16 - step, 2, 1, C.skin);
+  // Kopf + Helm
+  p.ellipse(8, 5, 4.5, 4.5, C.helmet);
+  p.rect(5, 5, 6, 3, C.skin);
+  p.rect(5, 5, 6, 1, C.visor);
+  p.px(9, 5, C.visorHi);
+  p.rect(4, 2, 8, 1, C.stripe);
+  p.outline(OUT);
+  return p;
+}
+
+// ---------------------------------------------------------------- Ziel: goldener Fisch-Pokal
+export function drawTrophy() {
+  const p = new PixelCanvas(24, 26);
+  const gold = '#ffd23f', goldD = '#d9951c', goldH = '#fff3a8';
+  // Sockel
+  p.rect(7, 21, 10, 3, '#6e4a27');
+  p.rect(9, 18, 6, 3, goldD);
+  // Fisch-Körper
+  p.ellipse(12, 10, 8, 5.5, gold);
+  p.poly([[3, 10], [0, 5], [0, 15]], goldD);
+  p.poly([[11, 5], [14, 1], [16, 5]], goldD);
+  p.shade((x, y) => y >= 13, goldD);
+  p.shade((x, y) => y <= 7 && x > 8 && x < 17, goldH);
+  p.px(17, 9, '#16172b');
+  p.px(16, 8, '#ffffff');
+  p.line(19, 12, 17, 12, goldD);
+  p.outline(OUT);
+  return p;
+}
+
+// ---------------------------------------------------------------- Sammel-Note
+export function drawNote(color = '#7fe3ff') {
+  const p = new PixelCanvas(10, 12);
+  p.ellipse(3, 9, 2.6, 2, color);
+  p.rect(5, 1, 1, 9, color);
+  p.poly([[5, 1], [9, 3], [9, 5], [6, 3]], color);
+  p.px(2, 8, '#ffffff');
+  p.outline(OUT);
+  return p;
+}
+
+// ---------------------------------------------------------------- Fackel (2 Flammen-Frames)
+export function drawTorch(frame = 0) {
+  const p = new PixelCanvas(8, 16);
+  p.rect(3, 8, 2, 8, '#6e4a27');
+  p.rect(2, 7, 4, 2, '#8792a6');
+  const f = frame % 2;
+  p.ellipse(4, 4 + f * 0.5, 2.6, 3.6 - f * 0.5, '#ff8a1f');
+  p.ellipse(4, 5, 1.4, 2, '#ffd23f');
+  p.px(4 - f, 1, '#ffcf4a');
+  p.outline('#3a1d0a');
   return p;
 }

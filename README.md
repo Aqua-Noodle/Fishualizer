@@ -3,16 +3,21 @@
 Musik-Player für Android mit einem verspielten Low-Poly-/Pixelart-Visualizer:
 Eine Jetski-Fahrerin fährt über ein Meer, das sich zur Musik bewegt.
 
-## Was drin ist (Version 0.1)
+## Was drin ist (Version 0.2)
 
-- **Player**: eigene Musikdateien (MP3, M4A/AAC, OGG, WAV, FLAC) importieren, Liste, Zufall, Wiederholen
+- **Player**: liest Musik direkt aus den Ordnern des Handys (Standard: „Music“/„Musik“, weitere wählbar) –
+  es wird nichts kopiert. Favoriten, Playlists, Ordner abspielen, Suche, Zufallsmix
+- **Hintergrund**: nativer Player (Media3/ExoPlayer) – Musik läuft bei gesperrtem Bildschirm weiter,
+  Steuerung in Benachrichtigung/Sperrbildschirm/Kopfhörer, Szenen-Standbild als Cover,
+  Mini-Fenster (Bild-im-Bild) beim Verlassen der App
 - **Jetski-Visualizer**
-  - Jeder Song wird einmal analysiert → daraus entsteht eine Strecke:
-    starke Beats = Rampen (Absprung genau auf dem Beat), mittlere Beats = Bojen-Tore,
-    Lautstärke = Tempo und Wellenhöhe, Drops = Delfine, Feuerwerk, Blitze
-  - 6 Tageszeiten/Stimmungen (Morgengrauen, Mittagssonne, Sonnenuntergang, Sternennacht,
-    selten: Gewitter und Polarlicht), pro Song zufällig, per Tipp auf den Chip neu würfeln
-  - bewusst niedrige Auflösung (240 Pixel hoch) für den Handheld-Look
+  - Strecke pro Song immer gleich: starke Beats werden zu Brechern; der Jetski hebt per Physik
+    an den Kämmen ab – je höher die Welle, desto höher der Sprung
+  - Umgebung bei jedem Abspielen neu: Tageszeit (Morgen, Mittag, Abend, Nacht) ×
+    Wetter (klar, Wolken, Nebel, Regen, Gewitter, Schnee, Polarlicht)
+  - Tippen = Stunts (Salto, Drehung, Jubeln, Stehen)
+- **Labyrinth-Visualizer**: Labyrinth pro Song, jeder Schritt auf einem Beat, Ziel zum Songende.
+  Ego-Perspektive (mit Minikarte, Wischen an Kreuzungen = mitspielen) oder Draufsicht
 - **Tempo** 0,5× bis 1,5× – normal ohne Tonhöhenänderung, mit „Vinyl“ geht die Tonhöhe mit
 - **Effekte**: Unterwasser, Echo, Radio, Halle (tippen = an/aus, ziehen = Stärke)
 - **Update-Knopf**: lädt die neueste APK aus den GitHub-Releases
@@ -33,15 +38,17 @@ npm install
 npm run dev        # Vorschau im Browser
 ```
 
-Testseiten: `/tools/scene.html?mood=night&t=8` (Szene mit Test-Song), `/tools/sprites.html` (alle Sprites).
+Testseiten: `/tools/viz.html?viz=jetski&time=night&weather=snow&t=8` bzw. `viz=maze&view=top` (Szenen mit Test-Song), `/tools/sprites.html` (alle Sprites).
 
 ## Aufbau
 
 | Ordner | Inhalt |
 |---|---|
-| `src/audio/engine.js` | Wiedergabe, Tempo, Effektkette, Live-Analyse |
+| `src/audio/backend.js` | Wiedergabe-Schnittstelle (nativ auf Android, Web-Audio im Browser) |
+| `src/audio/engine.js` | Web-Audio-Engine für den Browser |
+| `android/app/src/main/java/…` | nativer Player, Effekte, Musik-Ordner, Bild-im-Bild |
 | `src/audio/trackmap.js` | Song-Analyse (Beats, Energie, Drops) → Strecke |
-| `src/viz/` | Visualizer: Himmel, Wasser, Kulisse, Partikel, Stimmungen, Sprites |
+| `src/viz/` | Visualizer: Jetski, Labyrinth (`maze/`), Himmel, Wasser, Umgebung, Sprites |
 | `src/library.js` | Musikbibliothek in IndexedDB |
 | `src/ui/` | UI-Klänge, Vibration, Updater |
 | `android/` | Capacitor-Android-Projekt |

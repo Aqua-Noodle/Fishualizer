@@ -151,26 +151,26 @@ export function buildCourse(map, rng) {
   };
   const speedAt = (t) => speedOf(energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0);
 
-  const ramps = [];
+  // Starke Beats werden zu Brechern (Wellenkämmen). Der Jetski erreicht den
+  // Kamm genau auf dem Beat und hebt durch die Physik ab – je höher die Welle,
+  // desto höher der Sprung.
+  const swells = [];
   const gates = [];
   const splashes = [];
-  let busyUntil = -1;
-  let jumpEnd = -1;
-  let lastGate = -1;
+  let lastSwell = -9;
+  let lastGate = -9;
   for (const b of beats) {
-    if (b.t < 2.5) continue;
-    if (b.s > 0.82 && b.t > busyUntil) {
-      const air = 0.45 + 0.55 * b.s;
-      const flip = b.s > 0.95 && rng() < 0.5;
-      ramps.push({ t: b.t, u: sAt(b.t), s: b.s, air, flip, len: 3.2, h: 0.7 + b.s * 0.6 });
-      jumpEnd = b.t + air;
-      busyUntil = jumpEnd + 1.6;
-    } else if (b.s > 0.55 && b.t - lastGate > 0.9 && b.t > jumpEnd + 0.3) {
+    if (b.t < 2.0) continue;
+    if (b.s > 0.62 && b.t - lastSwell > 1.15) {
+      const k = Math.pow((b.s - 0.62) / 0.38, 1.3);
+      swells.push({ t: b.t, u: sAt(b.t), s: b.s, a: 0.7 + 2.7 * k, wf: 3.2 + k * 1.2, wb: 0.9 + k * 0.3 });
+      lastSwell = b.t;
+    } else if (b.s > 0.45 && b.t - lastGate > 0.9 && b.t - lastSwell > 0.6) {
       gates.push({ t: b.t, u: sAt(b.t), color: rng.pick(['#ff4d3d', '#ffcc33', '#3ddc84', '#4da6ff']) });
       lastGate = b.t;
     } else {
       splashes.push({ t: b.t, s: b.s });
     }
   }
-  return { sAt, speedAt, ramps, gates, splashes, drops: map.drops, energyAt: (t) => energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0, highAt: (t) => map.high[Math.max(0, Math.min(map.high.length - 1, Math.floor(t / dt)))] || 0 };
+  return { sAt, speedAt, swells, gates, splashes, drops: map.drops, energyAt: (t) => energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0, highAt: (t) => map.high[Math.max(0, Math.min(map.high.length - 1, Math.floor(t / dt)))] || 0 };
 }

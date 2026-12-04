@@ -1,8 +1,12 @@
-// Musikbibliothek: Songs werden in IndexedDB gespeichert (Datei + Titel),
-// dazu die berechneten Streckenkarten, damit die Analyse nur einmal läuft.
+// Musikbibliothek.
+// Android: Songs werden direkt aus den Musik-Ordnern des Handys gelesen (keine Kopien).
+//          Die App merkt sich nur ausgewählte Ordner, Favoriten, Playlists und die
+//          berechneten Strecken (wenige KB pro Song).
+// Browser (Entwicklung): Import einzelner Dateien oder ganzer Ordner in IndexedDB.
+import { isNative, FishPlayer } from './audio/backend.js';
 
 const DB_NAME = 'wellenklang';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let dbPromise = null;
 
 function db() {
@@ -13,6 +17,7 @@ function db() {
         const d = req.result;
         if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('maps')) d.createObjectStore('maps', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv', { keyPath: 'k' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -25,15 +30,100 @@ async function tx(store, mode, fn) {
   const d = await db();
   return new Promise((resolve, reject) => {
     const t = d.transaction(store, mode);
-    const s = t.objectStore(store);
-    const res = fn(s);
+    const res = fn(t.objectStore(store));
     t.oncomplete = () => resolve(res && 'result' in res ? res.result : res);
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
   });
 }
 
-// ---------------------------------------------------------------- ID3-Tags
+export async function kvGet(k, fallback = null) {
+  try {
+    const r = await tx('kv', 'readonly', (s) => s.get(k));
+    return r ? r.v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function kvSet(k, v) {
+  await tx('kv', 'readwrite', (s) => s.put({ k, v }));
+}
+
+// ---------------------------------------------------------------- Streckenkarten
+export async function getMap(id) {
+  const rec = await tx('maps', 'readonly', (s) => s.get(id));
+  return rec && rec.map && rec.map.version === 2 ? rec.map : null;
+}
+
+export async function putMap(id, map) {
+  await tx('maps', 'readwrite', (s) => s.put({ id, map }));
+}
+
+// ---------------------------------------------------------------- Ordner (Android)
+export function topFolder(folder) {
+  return (folder || '').split('/').filter(Boolean)[0] || '';
+}
+
+export function defaultFolders(allSongs) {
+  const tops = new Set(allSongs.map((s) => topFolder(s.folder)));
+  return [...tops].filter((t) => /^(music|musik)$/i.test(t)).map((t) => `${t}/`);
+}
+
+export function inFolders(song, folders) {
+  const f = song.folder || '';
+  return folders.some((p) => f.toLowerCase().startsWith(p.toLowerCase()));
+}
+
+// Alle Ordner mit Anzahl (inkl. übergeordneter Ordner)
+export function folderTree(allSongs) {
+  const counts = new Map();
+  for (const s of allSongs) {
+    const parts = (s.folder || '').split('/').filter(Boolean);
+    let acc = '';
+    for (const p of parts) {
+      acc += `${p}/`;
+      counts.set(acc, (counts.get(acc) || 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([path, count]) => ({ path, count, depth: path.split('/').filter(Boolean).length - 1, name: path.split('/').filter(Boolean).pop() }))
+    .sort((a, b) => a.path.localeCompare(b.path, 'de', { sensitivity: 'base' }));
+}
+
+// ---------------------------------------------------------------- Laden
+export async function loadAllSongs({ rescan = true } = {}) {
+  if (isNative) {
+    if (!rescan) return (await kvGet('libraryCache', [])) || [];
+    const res = await FishPlayer.scanLibrary();
+    const songs = res.songs || [];
+    kvSet('libraryCache', songs).catch(() => {});
+    return songs;
+  }
+  const all = await tx('songs', 'readonly', (s) => s.getAll());
+  return (all || []).sort((a, b) => a.title.localeCompare(b.title, 'de', { sensitivity: 'base' }));
+}
+
+export async function hasLibraryPermission() {
+  if (!isNative) return true;
+  try {
+    return (await FishPlayer.checkLibraryPermission()).granted;
+  } catch {
+    return false;
+  }
+}
+
+// Alte Version 0.1 hat Songs in die App kopiert – Platz wieder freigeben
+export async function removeLegacyCopies() {
+  if (!isNative) return 0;
+  const all = await tx('songs', 'readonly', (s) => s.getAll()).catch(() => []);
+  if (!all?.length) return 0;
+  const bytes = all.reduce((s, x) => s + (x.size || 0), 0);
+  await tx('songs', 'readwrite', (s) => s.clear());
+  return bytes;
+}
+
+// ---------------------------------------------------------------- Browser-Import
 function decodeText(bytes, enc) {
   try {
     if (enc === 0) return new TextDecoder('latin1').decode(bytes);
@@ -77,27 +167,27 @@ function fromFilename(name) {
   return { title: base.replace(/^\d+[\s.-]+/, '') || name, artist: '' };
 }
 
-// ---------------------------------------------------------------- API
-export async function addFiles(fileList, onProgress) {
+export async function importFiles(fileList, onProgress) {
   const added = [];
   const files = [...fileList].filter((f) => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|webm)$/i.test(f.name));
   let i = 0;
   for (const file of files) {
-    onProgress?.(++i, files.length, file.name);
+    onProgress?.(++i, files.length);
     let meta = {};
     try {
       meta = await readId3(file);
     } catch {
-      /* ohne Tags weiter */
+      /* ohne Tags */
     }
     const guess = fromFilename(file.name);
+    const rel = file.webkitRelativePath || '';
     const song = {
       id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       title: meta.title || guess.title,
       artist: meta.artist || guess.artist,
       fileName: file.name,
+      folder: rel ? rel.slice(0, rel.lastIndexOf('/') + 1) : 'Importiert/',
       size: file.size,
-      type: file.type || 'audio/mpeg',
       added: Date.now(),
       blob: file,
     };
@@ -107,21 +197,6 @@ export async function addFiles(fileList, onProgress) {
   return added;
 }
 
-export async function listSongs() {
-  const all = await tx('songs', 'readonly', (s) => s.getAll());
-  return (all || []).sort((a, b) => a.added - b.added);
-}
-
-export async function removeSong(id) {
+export async function removeImported(id) {
   await tx('songs', 'readwrite', (s) => s.delete(id));
-  await tx('maps', 'readwrite', (s) => s.delete(id));
-}
-
-export async function getMap(id) {
-  const rec = await tx('maps', 'readonly', (s) => s.get(id));
-  return rec && rec.map && rec.map.version === 2 ? rec.map : null;
-}
-
-export async function putMap(id, map) {
-  await tx('maps', 'readwrite', (s) => s.put({ id, map }));
 }

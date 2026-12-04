@@ -33,7 +33,7 @@ window.render = (w, h, { round = false, fg = false, splash = false } = {}) => {
   const sp = drawJetski('air').toCanvas();
   const scale = (unit * 0.78) / 56;
   g.save(); g.translate(cx - unit * 0.04, wy - unit * 0.02); g.rotate(-0.22);
-  g.drawImage(sp, -28 * scale, -36 * scale, 56 * scale, 40 * scale); g.restore();
+  g.drawImage(sp, -28 * scale, -42 * scale, 56 * scale, 46 * scale); g.restore();
   if (round) { const m = document.createElement('canvas'); m.width = w; m.height = h; const mg = m.getContext('2d'); mg.beginPath(); mg.arc(w/2, h/2, w/2, 0, Math.PI*2); mg.clip(); mg.drawImage(c, 0, 0); return m.toDataURL(); }
   return c.toDataURL();
 };

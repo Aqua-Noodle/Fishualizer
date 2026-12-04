@@ -7,27 +7,40 @@
     <title>Wellenklang</title>
     <link rel="stylesheet" href="./src/style.css" />
   </head>
-  <body>
+  <body class="paused">
     <div id="app">
       <!-- Oberer "Bildschirm": Visualizer -->
       <section id="stage">
         <canvas id="viz"></canvas>
+        <canvas id="mini" class="hidden"></canvas>
         <div class="stage-top">
-          <button id="moodChip" class="chip" aria-label="Tageszeit wechseln"><span id="moodIcon">☀️</span><span id="moodName">Mittagssonne</span><span class="dice">🎲</span></button>
-          <button id="fullBtn" class="icon-btn small" aria-label="Vollbild">
-            <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
-          </button>
+          <button id="envChip" class="chip" aria-label="Umgebung neu würfeln"><span id="envIcon">☀️</span><span id="envName">Mittag</span><span class="dice">🎲</span></button>
+          <div class="stage-buttons">
+            <button id="viewBtn" class="icon-btn small glass hidden" aria-label="Perspektive wechseln">👁️</button>
+            <button id="vizBtn" class="icon-btn small glass" aria-label="Visualizer wechseln">🌀</button>
+            <button id="fullBtn" class="icon-btn small glass" aria-label="Vollbild">
+              <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+            </button>
+          </div>
         </div>
         <div id="trackBadge" class="badge hidden">🌊 Strecke wird gebaut…</div>
+        <div id="stageHint" class="stage-hint hidden"></div>
+        <button id="immersivePlay" class="play mini-play" aria-label="Abspielen/Pause">
+          <svg class="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" /></svg>
+          <svg class="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
+        </button>
         <div id="flash"></div>
       </section>
 
       <!-- Unterer "Bildschirm": Bedienung -->
       <section id="deck">
         <div class="card now">
-          <div class="now-text">
-            <div id="title" class="title">Noch kein Song</div>
-            <div id="artist" class="artist">Füge unten Musik hinzu 🎵</div>
+          <div class="now-row">
+            <div class="now-text">
+              <div id="title" class="title">Noch kein Song</div>
+              <div id="artist" class="artist">Wähle unten Musik aus 🎵</div>
+            </div>
+            <button id="favBtn" class="heart" aria-label="Favorit" aria-pressed="false">♡</button>
           </div>
           <div class="progress">
             <span id="tCur">0:00</span>
@@ -42,48 +55,61 @@
               <svg class="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
             </button>
             <button id="nextBtn" class="icon-btn" aria-label="Weiter"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7z" /></svg></button>
-            <button id="repeatBtn" class="icon-btn" aria-label="Wiederholen"><svg viewBox="0 0 24 24"><path d="M4 12V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 12v3a3 3 0 0 1-3 3H5M8 21l-3-3 3-3" /></svg></button>
+            <button id="repeatBtn" class="icon-btn" aria-label="Song wiederholen"><svg viewBox="0 0 24 24"><path d="M4 12V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 12v3a3 3 0 0 1-3 3H5M8 21l-3-3 3-3" /></svg></button>
           </div>
         </div>
 
-        <div class="card tempo">
-          <div class="row">
-            <span class="label">Tempo</span>
-            <span id="tempoVal" class="value">1.00×</span>
-            <button id="vinylBtn" class="toggle" aria-pressed="false">💿 Vinyl</button>
+        <div class="card collapsible" data-card="tempo">
+          <button class="card-head"><span class="label">Tempo</span><span id="tempoSummary" class="summary">1.00×</span><span class="chev">▾</span></button>
+          <div class="card-body">
+            <div class="row">
+              <button id="slowBtn" class="icon-btn small" aria-label="Langsamer">🐢</button>
+              <input id="tempo" type="range" min="50" max="150" value="100" />
+              <button id="fastBtn" class="icon-btn small" aria-label="Schneller">🐇</button>
+            </div>
+            <div class="row between">
+              <span class="hint">Doppeltipp auf den Regler = 1×</span>
+              <button id="vinylBtn" class="toggle" aria-pressed="false">💿 Vinyl</button>
+            </div>
           </div>
-          <div class="row">
-            <button id="slowBtn" class="icon-btn small" aria-label="Langsamer">🐢</button>
-            <input id="tempo" type="range" min="50" max="150" value="100" />
-            <button id="fastBtn" class="icon-btn small" aria-label="Schneller">🐇</button>
-          </div>
-          <div class="hint" id="tempoHint">Doppeltipp auf den Regler = zurück auf 1×</div>
         </div>
 
-        <div class="card fx">
-          <div class="row"><span class="label">Effekte</span><span class="hint">Tippen = an/aus · hoch/runter ziehen = Stärke</span></div>
-          <div id="fxGrid" class="fx-grid"></div>
+        <div class="card collapsible" data-card="fx">
+          <button class="card-head"><span class="label">Effekte</span><span id="fxSummary" class="summary">aus</span><span class="chev">▾</span></button>
+          <div class="card-body">
+            <div class="hint">Tippen = an/aus · hoch/runter ziehen = Stärke</div>
+            <div id="fxGrid" class="fx-grid"></div>
+          </div>
         </div>
 
         <div class="card lib">
           <div class="row">
-            <span class="label">Meine Musik <span id="libCount" class="count"></span></span>
-            <label class="add-btn">
-              <input id="fileInput" type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac" multiple hidden />
-              ＋ Hinzufügen
-            </label>
+            <span class="label">Bibliothek <span id="libCount" class="count"></span></span>
+            <button id="mixBtn" class="mix-btn">🎲 Zufallsmix</button>
           </div>
+          <div class="tabs" role="tablist">
+            <button class="tab" data-tab="songs">Songs</button>
+            <button class="tab" data-tab="favs">♥ Favoriten</button>
+            <button class="tab" data-tab="lists">Playlists</button>
+            <button class="tab" data-tab="folders">Ordner</button>
+          </div>
+          <input id="search" class="search" type="search" placeholder="Suchen …" />
+          <div id="libHead"></div>
           <ul id="songList"></ul>
-          <div id="emptyLib" class="empty">
-            <div class="empty-art">🏝️</div>
-            <p>Noch keine Musik hier.<br />Tippe auf <b>＋ Hinzufügen</b> und wähle MP3-/M4A-Dateien von deinem Handy.</p>
-          </div>
+          <div id="libEmpty" class="empty hidden"></div>
         </div>
 
-        <footer>
-          <span id="version"></span>
-          <button id="updateBtn" class="link-btn">Nach Updates suchen</button>
-        </footer>
+        <div class="card collapsible" data-card="settings">
+          <button class="card-head"><span class="label">Einstellungen</span><span class="summary"></span><span class="chev">▾</span></button>
+          <div class="card-body">
+            <label class="switch-row"><span>Mini-Fenster beim Verlassen der App</span><input id="pipToggle" type="checkbox" /></label>
+            <label class="switch-row"><span>Klänge &amp; Vibration der Knöpfe</span><input id="sfxToggle" type="checkbox" /></label>
+            <div class="row between">
+              <span id="version" class="hint"></span>
+              <button id="updateBtn" class="link-btn">Nach Updates suchen</button>
+            </div>
+          </div>
+        </div>
       </section>
     </div>
 
