@@ -4,6 +4,7 @@
 //          berechneten Strecken (wenige KB pro Song).
 // Browser (Entwicklung): Import einzelner Dateien oder ganzer Ordner in IndexedDB.
 import { isNative, FishPlayer } from './audio/backend.js';
+import { MAP_VERSION } from './audio/trackmap.js';
 
 const DB_NAME = 'wellenklang';
 const DB_VERSION = 2;
@@ -53,11 +54,30 @@ export async function kvSet(k, v) {
 // ---------------------------------------------------------------- Streckenkarten
 export async function getMap(id) {
   const rec = await tx('maps', 'readonly', (s) => s.get(id));
-  return rec && rec.map && rec.map.version === 2 ? rec.map : null;
+  return rec && rec.map && rec.map.version === MAP_VERSION ? rec.map : null;
 }
 
 export async function putMap(id, map) {
   await tx('maps', 'readwrite', (s) => s.put({ id, map }));
+}
+
+// Nur die Merkmale aller analysierten Songs (für die Stimmungen)
+export async function allFeatures() {
+  const out = new Map();
+  const d = await db();
+  await new Promise((resolve, reject) => {
+    const t = d.transaction('maps', 'readonly');
+    const req = t.objectStore('maps').openCursor();
+    req.onsuccess = () => {
+      const c = req.result;
+      if (!c) return resolve();
+      const m = c.value.map;
+      if (m && m.version === MAP_VERSION && m.features) out.set(c.value.id, m.features);
+      c.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+  return out;
 }
 
 // ---------------------------------------------------------------- Ordner (Android)

@@ -11,17 +11,38 @@ import * as THREE from 'three';
 export const RIPPLES = 6;
 export const SWELLS = 6;
 
+const smoothstep = (a, b, x) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
 const WAVE_GLSL = /* glsl */ `
-uniform float uTime, uScroll, uAmp, uChop;
+uniform float uTime, uScroll, uAmp, uChop, uMid, uHigh;
 uniform vec4 uSwells[${SWELLS}]; // x(Welt), Höhe, Breite vorne, Breite hinten
+uniform sampler2D uSpecTex;          // Spektrogramm-Fenster: 128 Spalten (Kurs) x 8 Bänder
+uniform float uSpecU0, uSpecAmp, uJetXv;
+// Gestapelte Wellen: lange Dünung (Bass), mittlere Wellen (Mitten), kleine Kräusel (Höhen)
 float baseH(vec2 p) {
   float X = p.x + uScroll;
   float z = p.y;
-  float h = sin(X * 0.32 + uTime * 0.9) * 0.55
+  float h = (sin(X * 0.32 + uTime * 0.9) * 0.55
           + sin(X * 0.17 - z * 0.23 + uTime * 0.6) * 0.8
-          + sin(X * 0.6 + z * 0.45 - uTime * 1.7) * 0.25 * uChop
-          + sin(z * 0.5 + uTime * 1.1 + X * 0.05) * 0.3;
-  return h * uAmp;
+          + sin(z * 0.5 + uTime * 1.1 + X * 0.05) * 0.3) * uAmp;
+  h += (sin(X * 0.46 - z * 0.33 + uTime * 1.4) * 0.22 + sin(X * 0.7 + z * 0.52 - uTime * 1.9) * 0.14) * uMid * uChop;
+  h += (sin(X * 1.15 + z * 0.75 - uTime * 2.7) * 0.07 + sin(X * 1.6 - z * 1.1 + uTime * 3.3) * 0.05) * uHigh;
+  return h;
+}
+// Spektrogramm-Gelände: entlang des Kurses die Zeit, quer dazu die Frequenzbänder
+float specH(vec2 p) {
+  float u = p.x - uJetXv + uScroll;
+  float col = (u - uSpecU0 + 0.5) / 128.0;
+  if (col <= 0.0 || col >= 1.0) return 0.0;
+  float az = abs(p.y);
+  float band = clamp(az / 34.0, 0.0, 1.0);
+  float v = texture(uSpecTex, vec2(col, (band * 7.0 + 0.5) / 8.0)).r;
+  float fall = 1.0 / (1.0 + az * az / 3000.0);
+  float lane = mix(0.55, 1.0, smoothstep(2.0, 8.0, az));
+  return v * uSpecAmp * (0.7 + band * 0.8) * fall * lane;
 }
 float swellH(vec2 p) {
   float h = 0.0;
@@ -30,7 +51,7 @@ float swellH(vec2 p) {
     if (s.y <= 0.001) continue;
     float d = p.x - s.x + p.y * p.y * 0.006;
     float w = d < 0.0 ? s.z : s.w;
-    h += s.y * exp(-(d * d) / (w * w)) / (1.0 + p.y * p.y / 900.0);
+    h += s.y * exp(-(d * d) / (w * w)) / (1.0 + p.y * p.y / 260.0);
   }
   return h;
 }`;
@@ -41,9 +62,11 @@ uniform vec4 uRipples[${RIPPLES}]; // x, z, alter, stärke
 varying vec3 vWorld;
 flat varying float vH;
 flat varying float vS;
+flat varying float vSp;
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
-  float b = baseH(wp.xz);
+  float sp = specH(wp.xz);
+  float b = baseH(wp.xz) + sp;
   float s = swellH(wp.xz);
   float h = b + s;
   for (int i = 0; i < ${RIPPLES}; i++) {
@@ -55,7 +78,8 @@ void main() {
     h += r.w * 0.4 * sin((d - front) * 1.6) * k;
   }
   wp.y += h;
-  vH = b;
+  vH = b - sp;
+  vSp = sp;
   vS = s;
   vWorld = wp.xyz;
   gl_Position = projectionMatrix * viewMatrix * wp;
@@ -63,10 +87,11 @@ void main() {
 
 const frag = /* glsl */ `
 uniform vec3 uDeep, uShallow, uFoam, uSpec, uGlint, uLightColor, uAmbient, uSunDir, uFogColor, uSkyMid, uHorizon;
-uniform float uFogDensity, uAmp, uTime, uTreble, uGlow, uJetX, uFlash, uNight;
+uniform float uFogDensity, uAmp, uTime, uTreble, uGlow, uJetX, uFlash, uNight, uSwellMax, uSpecAmpF;
 varying vec3 vWorld;
 flat varying float vH;
 flat varying float vS;
+flat varying float vSp;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5453); }
 
@@ -87,7 +112,12 @@ void main() {
   // Toon-Licht in drei Stufen
   float diff = max(dot(n, normalize(vec3(-0.3, 0.8, 0.5))), 0.0);
   float band = diff > 0.85 ? 1.05 : diff > 0.6 ? 0.8 : 0.6;
-  vec3 col = base * (uAmbient * 0.7 + uLightColor * band * 0.65);
+  vec3 col = base * (uAmbient * 0.6 + uLightColor * band * 0.5);
+  // Spektrum-Gelände: hohe Bänder leuchten leicht in der Wasserfarbe auf
+  col += uShallow * clamp(vSp / max(0.3, uSpecAmpF), 0.0, 1.0) * 0.18;
+  // Brecher: Wasserkörper satter und etwas transparent wirkend, Schaum nur am Kamm
+  float swellK = clamp(vS / max(0.5, uSwellMax), 0.0, 1.0);
+  col = mix(col, mix(uDeep, uShallow, 0.55) * (uAmbient * 0.7 + uLightColor * band * 0.55), swellK * 0.45);
 
   // Spiegelung des Himmels an flachen Facetten (Richtung Horizont stärker)
   vec3 sky = mix(uHorizon, uSkyMid, clamp(n.z * 2.0 + 0.3, 0.0, 1.0));
@@ -106,7 +136,7 @@ void main() {
 
   // Schaumkämme auf hohen Facetten und auf den Brechern
   float foam = smoothstep(0.86, 0.97, hN) * 0.5;
-  foam = max(foam, smoothstep(0.55, 0.9, vS / max(0.6, vS + 0.6)) * 0.85);
+  foam = max(foam, smoothstep(0.88, 0.99, vS / max(0.5, uSwellMax)) * 0.7);
   col = mix(col, uFoam, foam);
 
   // Biolumineszenz nachts: sanfter Schimmer in der Spur, kein Pixelrauschen
@@ -133,11 +163,22 @@ export class Water {
     for (let i = 0; i < RIPPLES; i++) ripples.push(new THREE.Vector4(0, 0, 0, 0));
     const swells = [];
     for (let i = 0; i < SWELLS; i++) swells.push(new THREE.Vector4(0, 0, 1, 1));
+    this.specData = new Uint8Array(128 * 8);
+    this.specTex = new THREE.DataTexture(this.specData, 128, 8, THREE.RedFormat, THREE.UnsignedByteType);
+    this.specTex.magFilter = THREE.LinearFilter;
+    this.specTex.minFilter = THREE.LinearFilter;
+    this.specTex.needsUpdate = true;
     this.uniforms = {
       uTime: { value: 0 },
       uScroll: { value: 0 },
       uAmp: { value: 0.3 },
       uChop: { value: 1 },
+      uMid: { value: 0.3 },
+      uHigh: { value: 0.5 },
+      uSpecTex: { value: this.specTex },
+      uSpecU0: { value: -1000 },
+      uSpecAmp: { value: 1.2 },
+      uJetXv: { value: 0 },
       uRipples: { value: ripples },
       uSwells: { value: swells },
       uDeep: { value: new THREE.Color() },
@@ -157,6 +198,8 @@ export class Water {
       uJetX: { value: 0 },
       uFlash: { value: 0 },
       uNight: { value: 0 },
+      uSwellMax: { value: 1 },
+      uSpecAmpF: { value: 1.2 },
     };
     const geo = new THREE.PlaneGeometry(260, 150, 120, 56);
     geo.rotateX(-Math.PI / 2);
@@ -212,12 +255,44 @@ export class Water {
 
   setSwells(list) {
     this.swellList = list.slice(0, SWELLS);
+    this.uniforms.uSwellMax.value = Math.max(0.5, ...this.swellList.map((x) => x.a), 0);
     const arr = this.uniforms.uSwells.value;
     for (let i = 0; i < SWELLS; i++) {
       const s = this.swellList[i];
       if (s) arr[i].set(s.x, s.a, s.wf, s.wb);
       else arr[i].set(0, 0, 1, 1);
     }
+  }
+
+  // Spektrogramm-Fenster setzen: fill(u) liefert 8 Werte 0..255 für Kursposition u
+  setSpectrum(u0, fill) {
+    const d = this.specData;
+    for (let c = 0; c < 128; c++) {
+      const vals = fill(u0 + c);
+      for (let b = 0; b < 8; b++) d[b * 128 + c] = vals ? vals[b] : 0;
+    }
+    this.specTex.needsUpdate = true;
+    this.uniforms.uSpecU0.value = u0;
+  }
+
+  specAt(x, z) {
+    const u = this.uniforms;
+    const pos = x - u.uJetXv.value + u.uScroll.value;
+    const colF = pos - u.uSpecU0.value; // Texelmitte bei ganzzahligen Spalten
+    if (colF <= -0.5 || colF >= 127.5) return 0;
+    const az = Math.abs(z);
+    const band = Math.min(1, az / 34);
+    const bF = band * 7;
+    const c0 = Math.max(0, Math.min(127, Math.floor(colF))), c1 = Math.min(127, c0 + 1);
+    const b0 = Math.floor(bF), b1 = Math.min(7, b0 + 1);
+    const fc = Math.max(0, Math.min(1, colF - c0)), fb = bF - b0;
+    const d = this.specData;
+    const v0 = d[b0 * 128 + c0] * (1 - fc) + d[b0 * 128 + c1] * fc;
+    const v1 = d[b1 * 128 + c0] * (1 - fc) + d[b1 * 128 + c1] * fc;
+    const v = (v0 * (1 - fb) + v1 * fb) / 255;
+    const fall = 1 / (1 + (az * az) / 3000);
+    const lane = 0.55 + 0.45 * smoothstep(2, 8, az);
+    return v * u.uSpecAmp.value * (0.7 + band * 0.8) * fall * lane;
   }
 
   // Höhe an Weltposition (x, z) – identisch zum Shader (ohne Ringwellen)
@@ -228,19 +303,26 @@ export class Water {
     let h =
       (Math.sin(X * 0.32 + t * 0.9) * 0.55 +
         Math.sin(X * 0.17 - z * 0.23 + t * 0.6) * 0.8 +
-        Math.sin(X * 0.6 + z * 0.45 - t * 1.7) * 0.25 * u.uChop.value +
         Math.sin(z * 0.5 + t * 1.1 + X * 0.05) * 0.3) *
       u.uAmp.value;
+    h += (Math.sin(X * 0.46 - z * 0.33 + t * 1.4) * 0.22 + Math.sin(X * 0.7 + z * 0.52 - t * 1.9) * 0.14) * u.uMid.value * u.uChop.value;
+    h += (Math.sin(X * 1.15 + z * 0.75 - t * 2.7) * 0.07 + Math.sin(X * 1.6 - z * 1.1 + t * 3.3) * 0.05) * u.uHigh.value;
+    h += this.specAt(x, z);
     for (const s of this.swellList) {
       const d = x - s.x + z * z * 0.006;
       const w = d < 0 ? s.wf : s.wb;
-      h += (s.a * Math.exp(-(d * d) / (w * w))) / (1 + (z * z) / 900);
+      h += (s.a * Math.exp(-(d * d) / (w * w))) / (1 + (z * z) / 260);
     }
     return h;
   }
 
-  update({ time, scroll, amp, chop, treble, jetX, flash }) {
+  update({ time, scroll, amp, chop, mid = 0.3, high = 0.5, specAmp = 1.2, treble, jetX, flash }) {
     const u = this.uniforms;
+    u.uMid.value = mid;
+    u.uHigh.value = high;
+    u.uSpecAmp.value = specAmp;
+    u.uSpecAmpF.value = specAmp;
+    u.uJetXv.value = jetX;
     u.uTime.value = time;
     u.uScroll.value = scroll;
     u.uAmp.value = amp;

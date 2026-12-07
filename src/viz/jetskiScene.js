@@ -518,6 +518,37 @@ export class JetskiVisualizer {
     this.water.setSwells(out);
   }
 
+  // Spektrogramm-Fenster: mit Analyse die echte Musik (auch die kommende!),
+  // sonst die Live-Pegel, die von vorne ins Bild laufen
+  updateSpectrum(playing, live) {
+    const u0 = Math.floor(this.scroll) - 30;
+    const c = this.course;
+    if (c && c.bandsAt) {
+      if (u0 !== this.specU0) {
+        this.specU0 = u0;
+        this.water.setSpectrum(u0, (u) => c.bandsAt(c.tAt(u)));
+      }
+      return;
+    }
+    if (!this.liveSpec) this.liveSpec = new Map();
+    const front = Math.floor(this.scroll) + 97;
+    if (front !== this.liveFront) {
+      this.liveFront = front;
+      const L = live || {};
+      const k = playing ? 1 : 0.25;
+      const b = L.bass ?? 0.2, m = L.mid ?? 0.2, h = L.treble ?? 0.2;
+      const t = this.time;
+      const vals = [b, b * 0.9, (b + m) / 2, m, m * 0.9, (m + h) / 2, h, h * 0.9].map((v, i) =>
+        Math.round(255 * Math.min(1, v * k * (0.8 + 0.4 * Math.sin(t * 3 + i)) + (playing ? 0 : 0.15 + 0.1 * Math.sin(t * 0.7 + i * 0.8)))));
+      this.liveSpec.set(front, vals);
+      for (const key of this.liveSpec.keys()) if (key < u0) this.liveSpec.delete(key);
+    }
+    if (u0 !== this.specU0 || true) {
+      this.specU0 = u0;
+      this.water.setSpectrum(u0, (u) => this.liveSpec.get(u) || null);
+    }
+  }
+
   addLiveSwell(strength, speed) {
     const k = clamp01(strength);
     this.liveSwells.push({ u: this.scroll + Math.max(10, speed * 1.4), a: 0.6 + 1.8 * k, wf: 3.4, wb: 1.0 });
@@ -558,7 +589,12 @@ export class JetskiVisualizer {
     const amp = (0.13 + energy * 0.42 + sm.bass * 0.12) * env.waveScale;
     const chop = 0.5 + sm.treble * 1.5;
     this.collectSwells(speed);
-    this.water.update({ time: this.time, scroll: this.scroll, amp, chop, treble: sm.treble, jetX: this.jetX, flash: this.flash });
+    this.updateSpectrum(playing, live);
+    const wv = env.waveBoost || 1;
+    this.water.update({
+      time: this.time, scroll: this.scroll, amp, chop, treble: sm.treble, jetX: this.jetX, flash: this.flash,
+      mid: (0.25 + (live?.mid ?? 0.3) * 0.9) * wv, high: (0.35 + sm.treble * 1.4) * wv, specAmp: 1.25 * env.waveScale * wv,
+    });
     const jx = this.jetX;
     const surf = this.water.heightAt(jx, 0);
 

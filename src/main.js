@@ -4,8 +4,10 @@ import { VizManager } from './viz/manager.js';
 import { hashString } from './viz/rng.js';
 import {
   loadAllSongs, hasLibraryPermission, removeLegacyCopies, importFiles, removeImported,
-  getMap, putMap, kvGet, kvSet, folderTree, defaultFolders, inFolders,
+  getMap, putMap, kvGet, kvSet, folderTree, defaultFolders, inFolders, allFeatures,
 } from './library.js';
+import { CATEGORIES, categorize, categoryById, currentTimeCategory } from './moods.js';
+import { themedEnvironment } from './viz/environment.js';
 import { sfx, setSfxEnabled } from './ui/sfx.js';
 import { checkForUpdate, openDownload, updatesConfigured } from './ui/updater.js';
 import { BUILD_NUMBER } from './config.js';
@@ -28,6 +30,10 @@ let shuffle = settings.shuffle ?? false;
 let repeatOne = settings.repeat ?? false;
 let listLimit = 200;
 let libraryReady = false;
+let openMood = null;
+let queueTheme = settings.queueTheme || null;
+let moodOverrides = {};
+let moods = { members: new Map(), scores: new Map(), analyzed: 0 };
 
 function loadSettings() {
   try {
@@ -217,7 +223,7 @@ function songSeed(s) {
   return hashString(`${s.title}|${s.artist}|${isNative ? Math.round((s.duration || 0) / 1000) : s.size}`);
 }
 
-async function playList(list, index, { mix = false } = {}) {
+async function playList(list, index, { mix = false, theme = null } = {}) {
   if (!list.length) {
     sfx.error();
     return toast('Hier sind noch keine Songs');
@@ -233,7 +239,10 @@ async function playList(list, index, { mix = false } = {}) {
     queue = [first, ...shuffled(list.filter((_, i) => i !== index))];
     start = 0;
   }
-  saveSettings({ queueIds: queue.map((s) => s.id), last: queue[start]?.id });
+  // Aus einer Stimmung/Tageszeit gespielt -> feste Umgebung, sonst zufällig
+  queueTheme = theme;
+  currentId = null;
+  saveSettings({ queueIds: queue.map((s) => s.id), last: queue[start]?.id, queueTheme: theme });
   await player.setQueue(queue, start, { play: true });
 }
 
@@ -248,7 +257,8 @@ function onTrack() {
   syncFav();
   renderList();
   flash();
-  viz.setSong({ seed: songSeed(s), duration: (s.duration || 0) / 1000 || player.duration });
+  const cat = queueTheme && categoryById(queueTheme);
+  viz.setSong({ seed: songSeed(s), duration: (s.duration || 0) / 1000 || player.duration, env: cat ? themedEnvironment(cat) : null });
   showEnv(viz.env);
   updateMediaSession(s);
   saveSettings({ last: s.id });
@@ -297,6 +307,7 @@ async function prepareCourse(s) {
   if (!cached) $('trackBadge').classList.remove('hidden');
   try {
     const map = cached || (await getOrAnalyze(s));
+    if (!cached) scheduleMoodRefresh();
     if (player.current?.id === s.id && map) {
       viz.setCourse(map);
       if (!cached) toast(viz.active.id === 'maze' ? '🌀 Labyrinth fertig gebaut!' : '🌊 Strecke fertig – die Wellen kommen im Takt!');
@@ -393,6 +404,7 @@ function songMenu(song, ctx) {
     renderList();
   });
   item('📃 Zur Playlist hinzufügen', () => addToPlaylistSheet(song));
+  item('🎭 Stimmungen bearbeiten', () => moodEditSheet(song));
   if (ctx?.playlist) {
     const pl = ctx.playlist;
     const i = ctx.index;
@@ -457,6 +469,111 @@ function playlistMenu(pl) {
   );
 }
 
+// ------------------------------------------------------------------ Stimmungen
+function moodGrid() {
+  const wrap = document.createElement('div');
+  const total = librarySongs().length;
+  const done = librarySongs().filter((s) => moods.scores.has(s.id)).length;
+  const now = currentTimeCategory();
+  wrap.innerHTML = `<div class="lib-head-row"><span class="grow">Stimmungen</span><span class="hint">${
+    done < total ? `🔍 ${done} / ${total} analysiert` : `✅ ${total} analysiert`
+  }</span></div><div class="mood-grid"></div>`;
+  const grid = wrap.querySelector('.mood-grid');
+  const cats = [...CATEGORIES].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'time' ? -1 : 1));
+  // aktuelle Tageszeit zuerst
+  cats.sort((a, b) => (a.id === now ? -1 : b.id === now ? 1 : 0));
+  const lib = new Set(librarySongs().map((s) => s.id));
+  for (const c of cats) {
+    const count = [...(moods.members.get(c.id) || [])].filter((id) => lib.has(id)).length;
+    const b = document.createElement('button');
+    b.className = `mood-card ${c.kind}${c.id === now ? ' now' : ''}`;
+    b.style.setProperty('--mood-sky', themedEnvironment(c).sky.horizon);
+    b.style.setProperty('--mood-top', themedEnvironment(c).sky.top);
+    b.innerHTML = `<span class="mi">${c.icon}</span><span class="mn"></span><span class="mc">${count}</span>${c.id === now ? '<span class="now-badge">Jetzt</span>' : ''}`;
+    b.querySelector('.mn').textContent = c.name;
+    b.onclick = () => {
+      sfx.on();
+      openMood = c.id;
+      listLimit = 200;
+      renderList();
+    };
+    grid.appendChild(b);
+  }
+  return wrap;
+}
+
+function moodEditSheet(song) {
+  const inCat = (cid) => moods.members.get(cid)?.has(song.id);
+  sheet(`<h3>🎭 Stimmungen</h3><p>${escapeHtml(song.title)}${moods.scores.has(song.id) ? '' : ' – noch nicht analysiert'}</p><div class="sheet-list" id="moodList"></div>`, [{ label: 'Fertig' }]);
+  const box = $('moodList');
+  for (const c of CATEGORIES) {
+    const l = document.createElement('label');
+    l.className = 'switch-row';
+    const score = moods.scores.get(song.id)?.[c.id];
+    l.innerHTML = `<span>${c.icon} ${c.name}${score != null ? ` <small class="hint">${Math.round(score * 100)}%</small>` : ''}</span><input type="checkbox" ${inCat(c.id) ? 'checked' : ''} />`;
+    l.querySelector('input').onchange = async (e) => {
+      const o = (moodOverrides[song.id] ||= { add: [], remove: [] });
+      o.add = o.add.filter((x) => x !== c.id);
+      o.remove = o.remove.filter((x) => x !== c.id);
+      (e.target.checked ? o.add : o.remove).push(c.id);
+      e.target.checked ? sfx.on() : sfx.off();
+      await kvSet('moodOverrides', moodOverrides);
+      await refreshMoods();
+    };
+    box.appendChild(l);
+  }
+}
+
+async function refreshMoods() {
+  const feats = await allFeatures().catch(() => new Map());
+  const res = categorize(feats, moodOverrides);
+  moods = { members: res.members, scores: res.scores, analyzed: feats.size };
+  if (tab === 'lists' && !openPlaylist) renderList();
+}
+let moodTimer = null;
+function scheduleMoodRefresh() {
+  clearTimeout(moodTimer);
+  moodTimer = setTimeout(refreshMoods, 1500);
+}
+
+// Hintergrund-Analyse der ganzen Bibliothek (Song für Song, schonend)
+const failedAnalysis = new Set();
+let bgRunning = false;
+async function backgroundAnalysis() {
+  if (bgRunning) return;
+  bgRunning = true;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let battery = null;
+  try {
+    battery = await navigator.getBattery?.();
+  } catch {
+    /* nicht verfügbar */
+  }
+  await sleep(5000);
+  while (true) {
+    const todo = librarySongs().filter((s) => !moods.scores.has(s.id) && !failedAnalysis.has(s.id));
+    if (!todo.length) {
+      await sleep(15000);
+      continue;
+    }
+    if (document.hidden) {
+      await sleep(5000);
+      continue;
+    }
+    const s = todo[0];
+    try {
+      await getOrAnalyze(s);
+      moods.scores.set(s.id, moods.scores.get(s.id) || {});
+      scheduleMoodRefresh();
+    } catch (e) {
+      console.warn('Hintergrund-Analyse fehlgeschlagen', s.title, e);
+      failedAnalysis.add(s.id);
+    }
+    const charging = battery?.charging;
+    await sleep(charging ? 300 : player.paused ? 1200 : 3500);
+  }
+}
+
 // ------------------------------------------------------------------ Bibliothek anzeigen
 const byId = () => new Map(allSongs.map((s) => [s.id, s]));
 function librarySongs() {
@@ -471,6 +588,10 @@ function matches(s) {
 function currentList() {
   const map = byId();
   if (tab === 'favs') return allSongs.filter((s) => favorites.has(s.id)).filter(matches);
+  if (tab === 'lists' && openMood) {
+    const set = moods.members.get(openMood) || new Set();
+    return librarySongs().filter((s) => set.has(s.id)).filter(matches);
+  }
   if (tab === 'lists' && openPlaylist) {
     const pl = playlists.find((p) => p.id === openPlaylist);
     return pl ? pl.songIds.map((id) => map.get(id)).filter(Boolean).filter(matches) : [];
@@ -478,7 +599,7 @@ function currentList() {
   return librarySongs().filter(matches);
 }
 
-function songRow(s, i, list, ctx) {
+function songRow(s, i, list, ctx, theme = null) {
   const li = document.createElement('li');
   if (player.current?.id === s.id) li.className = 'current';
   li.innerHTML = `<span class="num">${i + 1}</span><span class="bars"><i></i><i></i><i></i></span>
@@ -498,7 +619,7 @@ function songRow(s, i, list, ctx) {
       return songMenu(s, ctx ? { ...ctx, index: ctx.playlist.songIds.indexOf(s.id) } : null);
     }
     sfx.play();
-    playList(list, i);
+    playList(list, i, { theme });
   });
   return li;
 }
@@ -512,7 +633,7 @@ function renderList() {
   ul.innerHTML = '';
   head.innerHTML = '';
   empty.classList.add('hidden');
-  $('search').classList.toggle('hidden', tab === 'folders' || (tab === 'lists' && !openPlaylist));
+  $('search').classList.toggle('hidden', tab === 'folders' || (tab === 'lists' && !openPlaylist && !openMood));
   $('libCount').textContent = `(${librarySongs().length})`;
 
   const showEmpty = (html) => {
@@ -522,8 +643,9 @@ function renderList() {
 
   if (tab === 'folders') return renderFolders(ul, head, showEmpty);
 
-  if (tab === 'lists' && !openPlaylist) {
-    head.innerHTML = `<div class="lib-head-row"><span class="grow">Deine Playlists</span><button class="pill primary" id="newPl">＋ Neue Playlist</button></div>`;
+  if (tab === 'lists' && !openPlaylist && !openMood) {
+    head.appendChild(moodGrid());
+    head.insertAdjacentHTML('beforeend', `<div class="lib-head-row pl-head"><span class="grow">Deine Playlists</span><button class="pill primary" id="newPl">＋ Neue Playlist</button></div>`);
     $('newPl').onclick = () => {
       sfx.tap();
       newPlaylist();
@@ -552,6 +674,26 @@ function renderList() {
 
   const list = currentList();
   let ctx = null;
+  if (tab === 'lists' && openMood) {
+    const cat = categoryById(openMood);
+    head.innerHTML = `<div class="lib-head-row"><button class="pill" id="moodBack">‹ Zurück</button><span class="grow"></span><button class="pill primary" id="moodMix">🔀 Mix</button></div>`;
+    head.querySelector('.grow').textContent = `${cat.icon} ${cat.name}`;
+    $('moodBack').onclick = () => {
+      sfx.tap();
+      openMood = null;
+      renderList();
+    };
+    $('moodMix').onclick = () => {
+      sfx.whoosh();
+      playList(list, 0, { mix: true, theme: cat.id });
+    };
+    if (!list.length) {
+      showEmpty('<p>Noch keine Songs in dieser Kategorie.<br />Die Analyse läuft im Hintergrund weiter.</p>');
+      return;
+    }
+    list.slice(0, listLimit).forEach((s, i) => ul.appendChild(songRow(s, i, list, null, cat.id)));
+    return;
+  }
   if (tab === 'lists' && openPlaylist) {
     const pl = playlists.find((p) => p.id === openPlaylist);
     ctx = { playlist: pl };
@@ -688,7 +830,10 @@ document.querySelectorAll('.tab').forEach((t) =>
   t.addEventListener('click', () => {
     sfx.tap();
     tab = t.dataset.tab;
-    if (tab !== 'lists') openPlaylist = null;
+    if (tab !== 'lists') {
+      openPlaylist = null;
+      openMood = null;
+    }
     listLimit = 200;
     saveSettings();
     renderList();
@@ -939,8 +1084,9 @@ document.addEventListener('fullscreenchange', () => {
 App.addListener('backButton', () => {
   if (!$('sheet').classList.contains('hidden')) return closeSheet();
   if (document.body.classList.contains('immersive')) return setImmersive(false);
-  if (tab === 'lists' && openPlaylist) {
+  if (tab === 'lists' && (openPlaylist || openMood)) {
     openPlaylist = null;
+    openMood = null;
     return renderList();
   }
   App.minimizeApp();
@@ -1060,6 +1206,7 @@ async function init() {
   requestAnimationFrame(loop);
 
   favorites = new Set(await kvGet('favorites', []));
+  moodOverrides = (await kvGet('moodOverrides', {})) || {};
   playlists = (await kvGet('playlists', [])) || [];
   folders = (await kvGet('folders', [])) || [];
 
@@ -1081,6 +1228,8 @@ async function init() {
   const map = byId();
   const queue = (settings.queueIds || []).map((id) => map.get(id)).filter(Boolean);
   if (queue.length) await player.adoptQueue(queue, settings.last);
-  setTimeout(() => runUpdateCheck(false), 2500);
+  await refreshMoods();
+  backgroundAnalysis();
+  if (BUILD_NUMBER > 0) setTimeout(() => runUpdateCheck(false), 2500);
 }
 init();

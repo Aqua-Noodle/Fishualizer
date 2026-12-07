@@ -3,7 +3,7 @@
 Musik-Player für Android mit einem verspielten Low-Poly-/Pixelart-Visualizer:
 Eine Jetski-Fahrerin fährt über ein Meer, das sich zur Musik bewegt.
 
-## Was drin ist (Version 0.2)
+## Was drin ist (Version 0.3)
 
 - **Player**: liest Musik direkt aus den Ordnern des Handys (Standard: „Music“/„Musik“, weitere wählbar) –
   es wird nichts kopiert. Favoriten, Playlists, Ordner abspielen, Suche, Zufallsmix
@@ -16,6 +16,14 @@ Eine Jetski-Fahrerin fährt über ein Meer, das sich zur Musik bewegt.
   - Umgebung bei jedem Abspielen neu: Tageszeit (Morgen, Mittag, Abend, Nacht) ×
     Wetter (klar, Wolken, Nebel, Regen, Gewitter, Schnee, Polarlicht)
   - Tippen = Stunts (Salto, Drehung, Jubeln, Stehen)
+- **Stimmungen** (Playlists-Tab): Die ganze Bibliothek wird im Hintergrund analysiert (Tempo,
+  Takt-Regelmäßigkeit, Lautheit, Dynamik, Dur/Moll, Klangfarbe, Drops – ohne KI). Kategorien:
+  Morgen, Mittag, Abend, Nacht (aktuelle Tageszeit zuerst) sowie Energiegeladen, Tanzen, Romantisch,
+  Traurig, Chillig, Episch, Verträumt, Wild, Gemütlich. Ein Song gehört zu allen Kategorien über der
+  Schwelle, sonst zu den zwei besten. Korrigierbar über ⋯ → „Stimmungen bearbeiten“.
+  Aus einer Stimmung gespielt gibt es ein festes Thema, sonst ist die Umgebung zufällig
+- **Visualizer-Wellen**: gestapelte Wellen (Dünung/Mitten/Kräusel) plus Spektrogramm-Gelände –
+  das Wasser zeigt die Frequenzbänder des Songs, auch schon die kommenden Takte
 - **Labyrinth-Visualizer**: Labyrinth pro Song, jeder Schritt auf einem Beat, Ziel zum Songende.
   Ego-Perspektive (mit Minikarte, Wischen an Kreuzungen = mitspielen) oder Draufsicht
 - **Tempo** 0,5× bis 1,5× – normal ohne Tonhöhenänderung, mit „Vinyl“ geht die Tonhöhe mit

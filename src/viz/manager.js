@@ -45,7 +45,7 @@ export class VizManager {
   setSong(song) {
     this.song = { seed: song.seed, duration: song.duration };
     this.map = null;
-    this.active.setSong({ ...this.song, map: null });
+    this.active.setSong({ ...this.song, map: null, env: song.env || null });
     for (const v of Object.values(this.visualizers)) if (v !== this.active) v.stale = true;
   }
 

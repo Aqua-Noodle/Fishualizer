@@ -131,6 +131,7 @@ const THEMES = {
 };
 
 function themeFor(env) {
+  if (env.mazeTheme && THEMES[env.mazeTheme]) return env.mazeTheme;
   if (env.weather === 'snow' || env.weather === 'aurora') return 'ice';
   if (env.weather === 'storm' || env.weather === 'rain') return 'moss';
   return { dawn: 'roses', day: 'hedge', sunset: 'ruins', night: 'stone' }[env.time] || 'hedge';

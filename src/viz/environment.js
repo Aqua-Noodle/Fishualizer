@@ -216,3 +216,16 @@ export function randomEnvironment(excludeId, rnd = Math.random) {
   }
   return composeEnvironment('day', 'clear');
 }
+
+// Feste Umgebung für eine Stimmung/Tageszeit (Details wie Inseln & Wolken variieren trotzdem)
+export function themedEnvironment(category) {
+  const th = category.theme;
+  const env = composeEnvironment(th.time, th.weather);
+  env.waveBoost = th.waves || 1;
+  env.mazeTheme = th.maze;
+  if (th.fireworks) env.extras.fireworks = true;
+  env.themed = category.id;
+  env.name = `${category.name} · ${env.name}`;
+  env.icon = category.icon;
+  return env;
+}

@@ -3,6 +3,9 @@
 // Damit kann der Visualizer Rampen so platzieren, dass der Sprung genau auf
 // dem Beat passiert.
 
+import { spectralAnalysis, estimateTempo, summarizeFeatures, BAND_COUNT } from './features.js';
+
+export const MAP_VERSION = 3;
 const SR = 22050;
 const HOP = 512;
 
@@ -89,10 +92,19 @@ export async function analyzeTrack(arrayBuffer) {
     }
   }
 
+  // Klang-Merkmale (Tonart, Tempo, Klangfarbe) + Spektrogramm für die Wellen
+  const spec = spectralAnalysis(mono, buf.sampleRate);
+  const tempo = estimateTempo(onset, dt);
+  const features = summarizeFeatures({ spec, tempo, rms, drops, duration: buf.duration });
+
   return {
-    version: 2,
+    version: MAP_VERSION,
     duration: buf.duration,
     dt,
+    features,
+    bandFps: spec.bandFps,
+    bandCount: BAND_COUNT,
+    bands: spec.bands,
     energy: Array.from(energy, (x) => Math.round(x * 1000) / 1000),
     high: Array.from(highN, (x) => Math.round(x * 1000) / 1000),
     beats: beats.map((b) => ({ t: Math.round(b.t * 1000) / 1000, s: Math.round(b.s * 1000) / 1000 })),
@@ -150,6 +162,30 @@ export function buildCourse(map, rng) {
     return sTable[i] + (f - i) * (sTable[i + 1] - sTable[i]);
   };
   const speedAt = (t) => speedOf(energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0);
+  // Umkehrung: Zeit an Kursposition u
+  const tAt = (u) => {
+    if (u <= 0) return u / speedOf(energy[0] || 0);
+    const total = sTable[energy.length];
+    if (u >= total) return energy.length * dt + (u - total) / speedOf(0.3);
+    let lo = 0, hi = energy.length;
+    while (lo < hi - 1) {
+      const m = (lo + hi) >> 1;
+      if (sTable[m] <= u) lo = m;
+      else hi = m;
+    }
+    const span = sTable[lo + 1] - sTable[lo] || 1;
+    return (lo + (u - sTable[lo]) / span) * dt;
+  };
+  // Spektrum (8 Bänder, 0..255) zum Zeitpunkt t
+  const nb = map.bandCount || 8;
+  const bandFrames = map.bands ? Math.floor(map.bands.length / nb) : 0;
+  const tmp = new Array(nb).fill(0);
+  const bandsAt = (t) => {
+    if (!bandFrames || t < 0) return null;
+    const fi = Math.min(bandFrames - 1, Math.floor(t * map.bandFps));
+    for (let b = 0; b < nb; b++) tmp[b] = map.bands[fi * nb + b];
+    return tmp;
+  };
 
   // Starke Beats werden zu Brechern (Wellenkämmen). Der Jetski erreicht den
   // Kamm genau auf dem Beat und hebt durch die Physik ab – je höher die Welle,
@@ -172,5 +208,5 @@ export function buildCourse(map, rng) {
       splashes.push({ t: b.t, s: b.s });
     }
   }
-  return { sAt, speedAt, swells, gates, splashes, drops: map.drops, energyAt: (t) => energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0, highAt: (t) => map.high[Math.max(0, Math.min(map.high.length - 1, Math.floor(t / dt)))] || 0 };
+  return { sAt, tAt, bandsAt, speedAt, swells, gates, splashes, drops: map.drops, energyAt: (t) => energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0, highAt: (t) => map.high[Math.max(0, Math.min(map.high.length - 1, Math.floor(t / dt)))] || 0 };
 }
