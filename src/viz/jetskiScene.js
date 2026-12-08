@@ -415,6 +415,7 @@ export class JetskiVisualizer {
   }
 
   firework() {
+    if (this.disposed) return;
     const x = this.jetX + 4 + Math.random() * 22;
     const y = 12 + Math.random() * 8;
     const z = -34 - Math.random() * 14;

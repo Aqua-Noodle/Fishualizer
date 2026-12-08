@@ -235,7 +235,7 @@ public class FishPlayerPlugin extends Plugin {
     public void setQueue(PluginCall call) {
         JSArray items = call.getArray("items");
         int index = call.getInt("index", 0);
-        long start = call.getLong("position", 0L);
+        long start = call.getData().optLong("position", 0L);
         boolean play = call.getBoolean("play", true);
         List<MediaItem> list = new ArrayList<>();
         try {
@@ -281,7 +281,7 @@ public class FishPlayerPlugin extends Plugin {
 
     @PluginMethod
     public void seekTo(PluginCall call) {
-        long ms = call.getLong("position", 0L);
+        long ms = call.getData().optLong("position", 0L);
         withController(() -> {
             controller.seekTo(ms);
             call.resolve();

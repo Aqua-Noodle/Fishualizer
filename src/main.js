@@ -560,6 +560,11 @@ async function backgroundAnalysis() {
       await sleep(5000);
       continue;
     }
+    // Während der Wiedergabe mit sichtbarem Visualizer nur am Ladekabel analysieren
+    if (!player.paused && !battery?.charging) {
+      await sleep(8000);
+      continue;
+    }
     const s = todo[0];
     try {
       await getOrAnalyze(s);
@@ -1112,6 +1117,12 @@ $('pipToggle').addEventListener('change', () => {
   player.setPip($('pipToggle').checked);
   saveSettings({ pip: $('pipToggle').checked });
 });
+$('saverToggle').checked = !!settings.saver;
+$('saverToggle').addEventListener('change', () => {
+  saveSettings({ saver: $('saverToggle').checked });
+  viz.setQuality(settings.saver ? 1 : 0);
+  toast(settings.saver ? '🔋 Sparmodus: 30 Bilder/s, weniger Pixel' : 'Volle Grafik');
+});
 $('sfxToggle').checked = settings.sfx !== false;
 setSfxEnabled(settings.sfx !== false);
 $('sfxToggle').addEventListener('change', () => {
@@ -1160,12 +1171,45 @@ function resize() {
 }
 new ResizeObserver(resize).observe($('stage'));
 
+// Leistung: Bildrate messen und bei Bedarf automatisch die Auflösung senken.
+// Im Sparmodus wird nur jedes zweite Bild gezeichnet (30 FPS).
 let last = performance.now();
 let uiTick = 0;
+let frameToggle = false;
+const perf = { acc: 0, n: 0, slow: 0, fast: 0 };
+function adaptQuality(dt) {
+  perf.acc += dt;
+  perf.n++;
+  if (perf.acc < 2) return;
+  const fps = perf.n / perf.acc;
+  perf.acc = 0;
+  perf.n = 0;
+  const target = settings.saver ? 27 : 50;
+  if (fps < target) {
+    perf.fast = 0;
+    if (++perf.slow >= 2 && viz.quality < 2) {
+      viz.setQuality(viz.quality + 1);
+      perf.slow = 0;
+    }
+  } else if (fps > target + 8) {
+    perf.slow = 0;
+    if (++perf.fast >= 8 && viz.quality > (settings.saver ? 1 : 0)) {
+      viz.setQuality(viz.quality - 1);
+      perf.fast = 0;
+    }
+  }
+}
 function loop(now) {
+  requestAnimationFrame(loop);
+  if (settings.saver) {
+    frameToggle = !frameToggle;
+    if (frameToggle) return;
+  }
   const dt = (now - last) / 1000;
   last = now;
+  if (document.hidden) return;
   viz.frame({ dt, songTime: player.currentTime, playing: !player.paused, live: player.features() });
+  if (dt < 0.5) adaptQuality(dt);
   if (now - uiTick > 250) {
     uiTick = now;
     const d = player.duration;
@@ -1176,7 +1220,6 @@ function loop(now) {
       setFill(seek);
     }
   }
-  requestAnimationFrame(loop);
 }
 
 // ------------------------------------------------------------------ Start
@@ -1200,6 +1243,7 @@ async function init() {
   player.setPip(settings.pip !== false);
   syncModeButtons();
   setFill(seek);
+  if (settings.saver) viz.setQuality(1);
   resize();
   if (settings.viz === 'maze') await setVisualizer('maze', false);
   showEnv(viz.env);

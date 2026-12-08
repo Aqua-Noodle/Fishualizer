@@ -4,6 +4,7 @@ import { Particles } from '../particles.js';
 import { spritePlane, pixelTexture } from '../scenery.js';
 import { drawExplorer, drawTrophy, drawNote, drawTorch, makeStrip } from '../pixelart.js';
 import { makeRng } from '../rng.js';
+import { disposeScene } from '../dispose.js';
 import { randomEnvironment, composeEnvironment } from '../environment.js';
 import { planSong, replanFrom, stepBeats, DIRS, isOpen, N, E, S, W } from './mazeGen.js';
 
@@ -244,9 +245,18 @@ export class MazeVisualizer {
 
   // ------------------------------------------------------------ Welt bauen
   buildWorld() {
+    // alte Welt inkl. Texturen/Materialien freigeben (die geteilten Sprite-Texturen bleiben)
+    const keep = new Set([this.explorerTex, this.trophyTex, this.torchTex, ...this.noteTexs]);
     for (const c of [...this.world.children]) {
       this.world.remove(c);
-      c.traverse?.((o) => o.geometry?.dispose());
+      c.traverse((o) => {
+        o.geometry?.dispose();
+        const m = o.material;
+        if (m) {
+          if (m.map && !keep.has(m.map) && !keep.has(m.map.source?.data && m.map)) m.map.dispose();
+          m.dispose();
+        }
+      });
     }
     const { maze } = this.plan;
     const rng = makeRng(this.seed ^ 0x51);
