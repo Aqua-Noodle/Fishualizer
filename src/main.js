@@ -560,11 +560,6 @@ async function backgroundAnalysis() {
       await sleep(5000);
       continue;
     }
-    // Während der Wiedergabe mit sichtbarem Visualizer nur am Ladekabel analysieren
-    if (!player.paused && !battery?.charging) {
-      await sleep(8000);
-      continue;
-    }
     const s = todo[0];
     try {
       await getOrAnalyze(s);
