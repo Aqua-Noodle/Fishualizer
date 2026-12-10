@@ -493,7 +493,7 @@ export class JetskiVisualizer {
   }
 
   // ------------------------------------------------------------ Brecher (Swells)
-  collectSwells(speed) {
+  collectSwells(speed, damp = 1, useCourse = true) {
     const s = this.scroll;
     const out = [];
     const env = (dist) => {
@@ -501,30 +501,30 @@ export class JetskiVisualizer {
       if (dist >= 0) return Math.pow(clamp01((62 - dist) / 42), 0.8);
       return clamp01(1 + dist / 18);
     };
-    if (this.course) {
+    if (this.course && useCourse) {
       const list = this.course.swells;
       for (let i = lowerBoundBy(list, s - 20, 'u'); i < list.length && out.length < 6; i++) {
         const w = list[i];
         const dist = w.u - s;
         if (dist > 62) break;
-        out.push({ x: this.jetX + dist, a: w.a * env(dist), wf: w.wf, wb: w.wb });
+        out.push({ x: this.jetX + dist, a: w.a * env(dist) * damp, wf: w.wf, wb: w.wb });
       }
     }
     this.liveSwells = this.liveSwells.filter((w) => w.u - s > -20);
     for (const w of this.liveSwells) {
       if (out.length >= 6) break;
       const dist = w.u - s;
-      if (dist < 62) out.push({ x: this.jetX + dist, a: w.a * env(dist), wf: w.wf, wb: w.wb });
+      if (dist < 62) out.push({ x: this.jetX + dist, a: w.a * env(dist) * damp, wf: w.wf, wb: w.wb });
     }
     this.water.setSwells(out);
   }
 
   // Spektrogramm-Fenster: mit Analyse die echte Musik (auch die kommende!),
   // sonst die Live-Pegel, die von vorne ins Bild laufen
-  updateSpectrum(playing, live) {
+  updateSpectrum(playing, live, useCourse = true) {
     const u0 = Math.floor(this.scroll) - 30;
     const c = this.course;
-    if (c && c.bandsAt) {
+    if (useCourse && c && c.bandsAt) {
       if (u0 !== this.specU0) {
         this.specU0 = u0;
         this.water.setSpectrum(u0, (u) => c.bandsAt(c.tAt(u)));
@@ -540,7 +540,7 @@ export class JetskiVisualizer {
       const b = L.bass ?? 0.2, m = L.mid ?? 0.2, h = L.treble ?? 0.2;
       const t = this.time;
       const vals = [b, b * 0.9, (b + m) / 2, m, m * 0.9, (m + h) / 2, h, h * 0.9].map((v, i) =>
-        Math.round(255 * Math.min(1, v * k * (0.8 + 0.4 * Math.sin(t * 3 + i)) + (playing ? 0 : 0.15 + 0.1 * Math.sin(t * 0.7 + i * 0.8)))));
+        Math.round(255 * Math.min(1, v * k * (0.8 + 0.4 * Math.sin(t * 3 + i)))));
       this.liveSpec.set(front, vals);
       for (const key of this.liveSpec.keys()) if (key < u0) this.liveSpec.delete(key);
     }
@@ -556,9 +556,14 @@ export class JetskiVisualizer {
   }
 
   // ------------------------------------------------------------ Frame
-  frame({ dt, songTime, playing, live }) {
+  frame({ dt, songTime, playing, live, mic = false }) {
     dt = Math.min(dt, 0.1);
     this.time += dt;
+    // Pause: Wasser beruhigt sich fast vollständig. Mikrofon: Live-Wellen aus dem Pegel.
+    const active = playing || mic;
+    this.calm = (this.calm ?? 0) + ((active ? 0 : 1) - (this.calm ?? 0)) * (1 - Math.exp(-dt * 1.5));
+    const damp = 1 - 0.92 * this.calm;
+    const useCourse = this.course && !mic;
     const sm = this.smooth;
     const k = 1 - Math.exp(-dt * 6);
     sm.energy += ((live?.energy ?? 0.25) - sm.energy) * k;
@@ -575,10 +580,10 @@ export class JetskiVisualizer {
       this.phys.air = false;
       this.phys.prevSurf = null;
     }
-    if (this.course && (playing || t > 0)) {
+    if (useCourse && (playing || t > 0)) {
       this.scroll = this.course.sAt(t);
     } else {
-      this.scroll += dt * (playing ? 7 + sm.energy * 10 : 5);
+      this.scroll += dt * (active ? 6 + sm.energy * 10 : 2);
     }
     let ds = this.scroll - prevScroll;
     if (Math.abs(ds) > 20) ds = 0;
@@ -586,12 +591,12 @@ export class JetskiVisualizer {
     const speed = Math.max(0.1, Math.abs(ds) / Math.max(dt, 1e-3));
 
     // Wellen
-    const energy = this.course && playing ? Math.max(this.course.energyAt(t), sm.energy * 0.8) : sm.energy;
-    const amp = (0.13 + energy * 0.42 + sm.bass * 0.12) * env.waveScale;
+    const energy = useCourse && playing ? Math.max(this.course.energyAt(t), sm.energy * 0.8) : sm.energy;
+    const amp = (0.13 + energy * 0.42 + sm.bass * 0.12) * env.waveScale * damp;
     const chop = 0.5 + sm.treble * 1.5;
-    this.collectSwells(speed);
-    this.updateSpectrum(playing, live);
-    const wv = env.waveBoost || 1;
+    this.collectSwells(speed, damp, useCourse);
+    this.updateSpectrum(active, live, useCourse);
+    const wv = (env.waveBoost || 1) * damp;
     this.water.update({
       time: this.time, scroll: this.scroll, amp, chop, treble: sm.treble, jetX: this.jetX, flash: this.flash,
       mid: (0.25 + (live?.mid ?? 0.3) * 0.9) * wv, high: (0.35 + sm.treble * 1.4) * wv, specAmp: 1.25 * env.waveScale * wv,
@@ -600,15 +605,8 @@ export class JetskiVisualizer {
     const surf = this.water.heightAt(jx, 0);
 
     // Live-Modus (noch keine Streckenkarte) oder Leerlauf: Brecher aus Live-Beats
-    if (playing && !this.course && live?.beat && (live.beatStrength ?? 0) > 0.45) this.addLiveSwell(live.beatStrength, speed);
-    if (!playing && !this.course) {
-      this.nextIdleSwell -= dt;
-      if (this.nextIdleSwell < 0) {
-        this.addLiveSwell(0.3 + Math.random() * 0.7, speed);
-        this.nextIdleSwell = 2.5 + Math.random() * 3;
-      }
-    }
-    if (playing && !this.course && live?.beat) this.onBeat(live.beatStrength ?? 0.6, surf);
+    if (active && !useCourse && live?.beat && (live.beatStrength ?? 0) > 0.45) this.addLiveSwell(live.beatStrength, speed);
+    if (active && !useCourse && live?.beat) this.onBeat(live.beatStrength ?? 0.6, surf);
     if (playing) this.processEvents(t, surf);
 
     // ---- Jetski-Physik: folgt der Oberfläche, hebt an steilen Kämmen ab
@@ -693,7 +691,7 @@ export class JetskiVisualizer {
     }
 
     // ---- Kielwasser
-    if (!p.air && height < 0.2) {
+    if (!p.air && height < 0.2 && speed > 1.5) {
       const n = Math.min(4, 1 + Math.floor(speed / 7));
       const glowWake = env.extras.glow;
       for (let i = 0; i < n; i++) {

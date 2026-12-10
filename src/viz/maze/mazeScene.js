@@ -465,6 +465,37 @@ export class MazeVisualizer {
     g.fillRect(1 + cur.x * px, 1 + cur.y * px, px, px);
   }
 
+  // ------------------------------------------------------------ Umherwandern (Pause)
+  wanderPose(dt, startCell, energy) {
+    const { maze } = this.plan;
+    if (!this.wander) {
+      this.wander = { from: [startCell.x, startCell.y], to: [startCell.x, startCell.y], prev: null, t: 0, dur: 0.5, yaw0: this.yaw ?? 0 };
+    }
+    const w = this.wander;
+    // ruhig: ~1,8 s pro Feld, mit Mikrofon-Pegel etwas flotter
+    w.t += dt;
+    if (w.t >= w.dur) {
+      w.t = 0;
+      w.prev = w.from;
+      w.from = w.to;
+      w.yaw0 = this.yaw ?? 0;
+      const [cx, cy] = w.from;
+      const opts = DIRS.filter((d) => isOpen(maze, cx, cy, d)).map((d) => [cx + d.dx, cy + d.dy]);
+      const fwd = opts.filter((c) => !(w.prev && c[0] === w.prev[0] && c[1] === w.prev[1]));
+      const pool = fwd.length ? fwd : opts;
+      w.to = pool[Math.floor(Math.random() * pool.length)] || w.from;
+      w.dur = Math.max(0.7, 1.8 - energy * 1.1);
+    }
+    const q = clamp01(w.t / w.dur);
+    const dx = w.to[0] - w.from[0], dy = w.to[1] - w.from[1];
+    const moving = !!(dx || dy);
+    const target = moving ? yawOf(dx, dy) : w.yaw0;
+    this.yaw = angleLerp(w.yaw0, target, ease(clamp01(q / 0.5)));
+    const moveQ = clamp01((q - 0.15) / 0.85);
+    const m = ease(moveQ);
+    return { x: (w.from[0] + dx * m) * C, z: (w.from[1] + dy * m) * C, moving, moveQ };
+  }
+
   // ------------------------------------------------------------ Frame
   frame({ dt, songTime, playing, live }) {
     dt = Math.min(dt, 0.1);
@@ -473,29 +504,40 @@ export class MazeVisualizer {
     sm.energy += ((live?.energy ?? 0.25) - sm.energy) * (1 - Math.exp(-dt * 5));
     sm.bass += ((live?.bass ?? 0) - sm.bass) * (1 - Math.exp(-dt * 14));
     sm.treble += ((live?.treble ?? 0) - sm.treble) * (1 - Math.exp(-dt * 10));
-    const t = playing || songTime > 0 ? songTime : (this.time * 0.5) % Math.max(10, this.plan.steps[this.plan.steps.length - 1].t);
+    const t = songTime;
     this.lastT = t;
-
     const st = this.plan.steps;
-    const i = this.stepIndexAt(t);
-    const a = st[i];
-    const b = st[Math.min(i + 1, st.length - 1)];
-    const prev = st[Math.max(0, i - 1)];
-    const seg = Math.max(0.05, b.t - a.t);
-    const q = clamp01((t - a.t) / seg);
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const moving = dx || dy;
-    const prevYaw = prev !== a ? yawOf(a.x - prev.x, a.y - prev.y) : this.yaw ?? 0;
-    const targetYaw = moving ? yawOf(dx, dy) : prevYaw;
-    // erst drehen (30 %), dann gehen
-    const turn = moving && Math.abs(angleLerp(prevYaw, targetYaw, 1) - prevYaw) > 0.01;
-    // Drehen und Gehen gleichzeitig: weiche Kurve statt Stehen vor der Wand
-    const turnQ = turn ? clamp01(q / 0.55) : 1;
-    const moveQ = turn ? clamp01((q - 0.1) / 0.9) : q;
-    this.yaw = angleLerp(prevYaw, targetYaw, ease(turnQ));
-    const m = ease(moveQ);
-    const x = (a.x + dx * m) * C;
-    const z = (a.y + dy * m) * C;
+    let i, a, x, z, moving, moveQ;
+    if (!playing) {
+      // Pause / kein Song: langsames, zufälliges Umherwandern
+      i = this.lastStepIdx >= 0 ? this.lastStepIdx : this.stepIndexAt(t);
+      a = st[i];
+      const w = this.wanderPose(dt, a, sm.energy);
+      ({ x, z, moving, moveQ } = w);
+      this.wasPlaying = false;
+    } else {
+      if (!this.wasPlaying && this.wander) this.flash = Math.max(this.flash, 0.35); // zurück auf den Song-Weg
+      this.wander = null;
+      this.wasPlaying = true;
+      i = this.stepIndexAt(t);
+      a = st[i];
+      const b = st[Math.min(i + 1, st.length - 1)];
+      const prev = st[Math.max(0, i - 1)];
+      const seg = Math.max(0.05, b.t - a.t);
+      const q = clamp01((t - a.t) / seg);
+      const dx = b.x - a.x, dy = b.y - a.y;
+      moving = dx || dy;
+      const prevYaw = prev !== a ? yawOf(a.x - prev.x, a.y - prev.y) : this.yaw ?? 0;
+      const targetYaw = moving ? yawOf(dx, dy) : prevYaw;
+      const turn = moving && Math.abs(angleLerp(prevYaw, targetYaw, 1) - prevYaw) > 0.01;
+      // Drehen und Gehen gleichzeitig: weiche Kurve statt Stehen vor der Wand
+      const turnQ = turn ? clamp01(q / 0.55) : 1;
+      moveQ = turn ? clamp01((q - 0.1) / 0.9) : q;
+      this.yaw = angleLerp(prevYaw, targetYaw, ease(turnQ));
+      const m = ease(moveQ);
+      x = (a.x + dx * m) * C;
+      z = (a.y + dy * m) * C;
+    }
     this.camPos = { x, z };
 
     // neuer Schritt erreicht -> Effekte, Spur, Noten
@@ -584,7 +626,7 @@ export class MazeVisualizer {
     if (this.view === 'first') {
       const hopT = this.hop ? this.time - this.hop : 9;
       const hop = hopT < 0.5 ? Math.sin((hopT / 0.5) * Math.PI) * 0.35 : 0;
-      const bob = moving && playing ? Math.abs(Math.sin(moveQ * Math.PI)) * 0.05 : 0;
+      const bob = moving ? Math.abs(Math.sin(moveQ * Math.PI)) * (playing ? 0.05 : 0.03) : 0;
       // etwas hinter der Zellmitte, damit Wände beim Abbiegen nicht das ganze Bild füllen
       const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
       const cx = x - fx * 0.55, cz = z - fz * 0.55;
@@ -596,7 +638,7 @@ export class MazeVisualizer {
       const ex = x, ez = z;
       this.explorer.position.set(ex, 0, ez);
       this.explorer.rotation.y = 0;
-      this.explorer.userData.setFrame(moving && playing ? Math.floor(moveQ * 2) % 2 : 0);
+      this.explorer.userData.setFrame(moving ? Math.floor(moveQ * 2) % 2 : 0);
       cam.position.set(ex, 13, ez + 8.5);
       cam.lookAt(ex, 0, ez + 0.5);
       this.explorer.lookAt(cam.position.x, 0, cam.position.z);

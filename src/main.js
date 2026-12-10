@@ -12,6 +12,7 @@ import { sfx, setSfxEnabled } from './ui/sfx.js';
 import { checkForUpdate, openDownload, updatesConfigured } from './ui/updater.js';
 import { BUILD_NUMBER } from './config.js';
 import { App } from '@capacitor/app';
+import { MicInput } from './audio/mic.js';
 
 const $ = (id) => document.getElementById(id);
 const player = createBackend();
@@ -33,6 +34,8 @@ let libraryReady = false;
 let openMood = null;
 let queueTheme = settings.queueTheme || null;
 let moodOverrides = {};
+let excluded = new Set();
+const mic = new MicInput();
 let moods = { members: new Map(), scores: new Map(), analyzed: 0 };
 
 function loadSettings() {
@@ -405,6 +408,8 @@ function songMenu(song, ctx) {
   });
   item('📃 Zur Playlist hinzufügen', () => addToPlaylistSheet(song));
   item('🎭 Stimmungen bearbeiten', () => moodEditSheet(song));
+  if (excluded.has(song.id)) item('↩️ Wieder in der Bibliothek anzeigen', () => setExcluded(song, false));
+  else item('🚫 Aus der Bibliothek ausblenden', () => setExcluded(song, true));
   if (ctx?.playlist) {
     const pl = ctx.playlist;
     const i = ctx.index;
@@ -424,6 +429,17 @@ function songMenu(song, ctx) {
     });
   }
   void actions;
+}
+
+// Ausblenden: Datei bleibt auf dem Handy, Song taucht nur in Songs/Stimmungen/Ordnern/Mix nicht mehr auf.
+// In Playlists bleibt er abspielbar (z. B. eine eigene Fitness-Playlist).
+async function setExcluded(song, on) {
+  if (on) excluded.add(song.id);
+  else excluded.delete(song.id);
+  await kvSet('excluded', [...excluded]);
+  on ? sfx.off() : sfx.on();
+  toast(on ? `🚫 „${song.title}“ ausgeblendet – in Playlists bleibt er spielbar` : `↩️ „${song.title}“ wieder sichtbar`);
+  renderList();
 }
 
 async function moveInPlaylist(pl, i, d) {
@@ -577,7 +593,8 @@ async function backgroundAnalysis() {
 // ------------------------------------------------------------------ Bibliothek anzeigen
 const byId = () => new Map(allSongs.map((s) => [s.id, s]));
 function librarySongs() {
-  return isNative ? allSongs.filter((s) => inFolders(s, folders)) : allSongs;
+  const base = isNative ? allSongs.filter((s) => inFolders(s, folders)) : allSongs;
+  return excluded.size ? base.filter((s) => !excluded.has(s.id)) : base;
 }
 function matches(s) {
   if (!search) return true;
@@ -587,7 +604,7 @@ function matches(s) {
 
 function currentList() {
   const map = byId();
-  if (tab === 'favs') return allSongs.filter((s) => favorites.has(s.id)).filter(matches);
+  if (tab === 'favs') return allSongs.filter((s) => favorites.has(s.id) && !excluded.has(s.id)).filter(matches);
   if (tab === 'lists' && openMood) {
     const set = moods.members.get(openMood) || new Set();
     return librarySongs().filter((s) => set.has(s.id)).filter(matches);
@@ -762,6 +779,16 @@ function renderFolders(ul, head, showEmpty) {
       scanLibrary(true);
     };
   }
+  if (excluded.size) {
+    const hidden = allSongs.filter((s) => excluded.has(s.id));
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="num">🚫</span><div class="meta"><div class="t">Ausgeblendete Songs</div><div class="a">${hidden.length} Songs – tippen zum Verwalten</div></div>`;
+    li.onclick = () => {
+      sfx.tap();
+      hiddenSheet();
+    };
+    ul.appendChild(li);
+  }
   const tree = folderTree(allSongs);
   if (!tree.length) {
     if (isNative && !permissionGranted) return renderNoMusic(showEmpty);
@@ -790,6 +817,22 @@ function renderFolders(ul, head, showEmpty) {
       setFolder(f.path, cb.checked);
     });
     ul.appendChild(li);
+  }
+}
+
+function hiddenSheet() {
+  const hidden = allSongs.filter((s) => excluded.has(s.id));
+  sheet(`<h3>🚫 Ausgeblendete Songs</h3><p>Tippe einen Song an, um ihn wieder anzuzeigen.</p><div class="sheet-list" id="hiddenList"></div>`, [{ label: 'Fertig' }]);
+  const box = $('hiddenList');
+  for (const s of hidden) {
+    const b = document.createElement('button');
+    b.textContent = `↩️ ${s.title}${s.artist ? ' – ' + s.artist : ''}`;
+    b.onclick = async () => {
+      b.remove();
+      await setExcluded(s, false);
+      if (!excluded.size) closeSheet();
+    };
+    box.appendChild(b);
   }
 }
 
@@ -1112,6 +1155,21 @@ $('pipToggle').addEventListener('change', () => {
   player.setPip($('pipToggle').checked);
   saveSettings({ pip: $('pipToggle').checked });
 });
+$('micToggle').checked = !!settings.mic;
+$('micToggle').addEventListener('change', async () => {
+  saveSettings({ mic: $('micToggle').checked });
+  if (settings.mic) {
+    const ok = await mic.start();
+    if (!ok) {
+      $('micToggle').checked = false;
+      saveSettings({ mic: false });
+      return toast('🎤 Kein Zugriff aufs Mikrofon');
+    }
+    toast('🎤 Mikrofon an – sprich oder sing, wenn keine Musik läuft');
+  } else {
+    mic.stop();
+  }
+});
 $('saverToggle').checked = !!settings.saver;
 $('saverToggle').addEventListener('change', () => {
   saveSettings({ saver: $('saverToggle').checked });
@@ -1202,8 +1260,13 @@ function loop(now) {
   }
   const dt = (now - last) / 1000;
   last = now;
+  const playing = !player.paused;
+  const wantMic = settings.mic && !playing && !document.hidden;
+  if (wantMic && !mic.active && !mic.starting) mic.start();
+  if (!wantMic && mic.active) mic.stop();
   if (document.hidden) return;
-  viz.frame({ dt, songTime: player.currentTime, playing: !player.paused, live: player.features() });
+  const useMic = wantMic && mic.active;
+  viz.frame({ dt, songTime: player.currentTime, playing, live: useMic ? mic.features() : player.features(), mic: useMic });
   if (dt < 0.5) adaptQuality(dt);
   if (now - uiTick > 250) {
     uiTick = now;
@@ -1246,6 +1309,7 @@ async function init() {
 
   favorites = new Set(await kvGet('favorites', []));
   moodOverrides = (await kvGet('moodOverrides', {})) || {};
+  excluded = new Set((await kvGet('excluded', [])) || []);
   playlists = (await kvGet('playlists', [])) || [];
   folders = (await kvGet('folders', [])) || [];
 
