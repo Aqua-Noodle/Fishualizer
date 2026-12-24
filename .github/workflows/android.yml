@@ -37,6 +37,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle # Bausteine zwischenspeichern, statt sie jedes Mal zu laden
 
       - name: Android-SDK-Lizenzen akzeptieren
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
@@ -45,7 +46,14 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          # Maven Central sperrt GitHub manchmal kurz aus (429) -> bis zu 4 Versuche
+          for i in 1 2 3 4; do
+            ./gradlew assembleRelease --no-daemon > build.log 2>&1 && { tail -5 build.log; exit 0; }
+            tail -60 build.log
+            grep -qE "status code (429|5[0-9][0-9])|timed out|Connection reset" build.log || exit 1
+            echo "Download-Problem, neuer Versuch in $((i * 45)) s"; sleep $((i * 45))
+          done
+          exit 1
 
       - name: Test-APK aufbewahren (Entwicklungszweige)
         if: github.ref != 'refs/heads/main'
