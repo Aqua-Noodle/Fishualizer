@@ -92,7 +92,8 @@ export class Sky {
       depthWrite: false,
     });
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), mat);
-    this.mesh.renderOrder = -10;
+    // zuletzt zeichnen: so wird nur gerechnet, was nicht von Wasser/Inseln verdeckt ist
+    this.mesh.renderOrder = 10;
     this.mesh.frustumCulled = false;
   }
 

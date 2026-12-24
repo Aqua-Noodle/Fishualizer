@@ -149,8 +149,6 @@ export class JetskiVisualizer {
     const moonTex = pixelTexture(drawMoon().toCanvas());
     this.moon = spritePlane(moonTex, 24, 24, 1, { anchorBottom: false, ownMaterial: true });
     this.moon.material.fog = false;
-    this.moon.material.depthWrite = false;
-    this.moon.renderOrder = -5;
     this.scene.add(this.moon);
 
     this.gatePool = [];
@@ -607,10 +605,14 @@ export class JetskiVisualizer {
     const chop = 0.5 + sm.treble * 1.5;
     this.collectSwells(damp, useCourse);
     this.updateSpectrum(active, live, useCourse);
+    // Kielwasser verschwindet, während der Jetski fliegt oder steht
+    const wakeTo = this.phys.air ? 0 : clamp01((speed - 1.5) / 6);
+    this.wake = (this.wake || 0) + (wakeTo - (this.wake || 0)) * (1 - Math.exp(-dt * (wakeTo > (this.wake || 0) ? 6 : 3)));
     const wv = (env.waveBoost || 1) * damp;
     this.water.update({
       time: this.time, scroll: this.scroll, amp, chop, treble: sm.treble, jetX: this.jetX, flash: this.flash,
       mid: (0.25 + (live?.mid ?? 0.3) * 0.9) * wv, high: (0.35 + sm.treble * 1.4) * wv, specAmp: 1.25 * env.waveScale * wv,
+      wake: this.wake, lively: 0.35 + 0.65 * damp,
     });
     const jx = this.jetX;
     const surf = this.water.heightAt(jx, 0);

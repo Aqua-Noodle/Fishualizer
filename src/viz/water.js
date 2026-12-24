@@ -3,7 +3,10 @@ import * as THREE from 'three';
 // Low-Poly-Wasser im verspielten Stil:
 // - Grundwellen + große "Brecher" (Swells), die aus der Musik entstehen und den
 //   Jetski physikalisch abheben lassen
-// - Toon-Licht in Stufen, Himmelsspiegelung an den Facetten, Schaumkämme
+// - Gitter vorne fein, hinten grob; es wandert mit dem Wasser mit, statt dass die
+//   Wellen unter festen Dreiecken durchlaufen
+// - Toon-Licht mit Pixel-Raster, durchscheinende Kämme, Schaumgeflecht aus einer
+//   winzigen Textur (2 Zugriffe pro Pixel), V-förmiges Kielwasser
 // - Glitzern nur auf dem Lichtpfad von Sonne/Mond (keine verstreuten Pixel)
 // Die gleiche Höhenformel gibt es in JS (heightAt), damit der Jetski exakt auf
 // der Oberfläche liegt.
@@ -59,12 +62,21 @@ float swellH(vec2 p) {
 const vert = /* glsl */ `
 ${WAVE_GLSL}
 uniform vec4 uRipples[${RIPPLES}]; // x, z, alter, stärke
+uniform float uCell; // Spaltenbreite dieses Gitters
+attribute float rowGap;
 varying vec3 vWorld;
-flat varying float vH;
-flat varying float vS;
-flat varying float vSp;
+varying float vH;
+varying float vS;
+varying float vSp;
+flat varying float vRnd;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
-  vec4 wp = modelMatrix * vec4(position, 1.0);
+  // position.x = Spaltennummer, position.y = Zeilennummer, position.z = Tiefe
+  float shift = floor(uScroll / uCell);
+  vec2 id = vec2(mod(position.x + shift, 977.0), position.y);
+  vRnd = hash(id);
+  vec2 jit = vec2(vRnd, hash(id + 31.7)) - 0.5;
+  vec4 wp = vec4((position.x + jit.x * 0.6) * uCell - (uScroll - shift * uCell), 0.0, position.z + jit.y * 0.55 * rowGap, 1.0);
   float sp = specH(wp.xz);
   float b = baseH(wp.xz) + sp;
   float s = swellH(wp.xz);
@@ -87,68 +99,96 @@ void main() {
 
 const frag = /* glsl */ `
 uniform vec3 uDeep, uShallow, uFoam, uSpec, uGlint, uLightColor, uAmbient, uSunDir, uFogColor, uSkyMid, uHorizon;
-uniform float uFogDensity, uAmp, uTime, uTreble, uGlow, uJetX, uFlash, uNight, uSwellMax, uSpecAmpF;
+uniform float uFogDensity, uAmp, uTime, uScroll, uTreble, uGlow, uJetX, uFlash, uNight, uSwellMax, uSpecAmpF, uWake, uLively;
+uniform sampler2D uLace;
 varying vec3 vWorld;
-flat varying float vH;
-flat varying float vS;
-flat varying float vSp;
+varying float vH;
+varying float vS;
+varying float vSp;
+flat varying float vRnd;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5453); }
+// 4x4-Raster für weiche Farbstufen im Pixelart-Stil
+float bayer(vec2 p) {
+  ivec2 i = ivec2(p) & 3;
+  int v = ((i.x ^ i.y) & 1) * 8 + (i.y & 1) * 4 + (((i.x ^ i.y) >> 1) & 1) * 2 + ((i.y >> 1) & 1);
+  return (float(v) + 0.5) / 16.0 - 0.5;
+}
 
 void main() {
   vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
   if (n.y < 0.0) n = -n;
-  vec3 V = normalize(cameraPosition - vWorld);
+  vec3 toCam = cameraPosition - vWorld;
+  float dist = length(toCam);
+  vec3 V = toCam / dist;
   vec3 L = normalize(uSunDir);
+  float dith = bayer(gl_FragCoord.xy);
+  vec2 W = vec2(vWorld.x + uScroll, vWorld.z); // fest im Wasser, wandert also mit
 
-  // Facetten-ID für kleine Farbvariationen ("handgemacht")
-  float facet = hash(floor(vWorld.xz * 0.9) + floor(n.xz * 8.0));
+  // Schaumgeflecht: leicht wabernd, in Flecken verteilt
+  vec2 wob = 0.035 * vec2(sin(W.y * 0.7 + uTime * 0.9), cos(W.x * 0.6 + uTime * 0.7));
+  float lace = texture(uLace, W * vec2(0.13, 0.21) + wob).r;
+  float patches = texture(uLace, W * 0.021 - uTime * 0.006).g;
 
-  float hN = clamp(vH / max(uAmp * 2.0, 0.1) * 0.5 + 0.5, 0.0, 1.0);
-  float fres = pow(1.0 - max(dot(n, V), 0.0), 2.5);
-  vec3 base = mix(uDeep, uShallow, clamp(hN * 0.75 + n.x * 0.35 + 0.1, 0.0, 1.0));
-  base *= 0.94 + facet * 0.12;
-
-  // Toon-Licht in drei Stufen
-  float diff = max(dot(n, normalize(vec3(-0.3, 0.8, 0.5))), 0.0);
-  float band = diff > 0.85 ? 1.05 : diff > 0.6 ? 0.8 : 0.6;
-  vec3 col = base * (uAmbient * 0.6 + uLightColor * band * 0.5);
-  // Spektrum-Gelände: hohe Bänder leuchten leicht in der Wasserfarbe auf
-  col += uShallow * clamp(vSp / max(0.3, uSpecAmpF), 0.0, 1.0) * 0.18;
-  // Brecher: Wasserkörper satter und etwas transparent wirkend, Schaum nur am Kamm
+  float hN = clamp(vH / max(uAmp * 2.0, 0.12) * 0.5 + 0.5, 0.0, 1.0);
   float swellK = clamp(vS / max(0.5, uSwellMax), 0.0, 1.0);
-  col = mix(col, mix(uDeep, uShallow, 0.55) * (uAmbient * 0.7 + uLightColor * band * 0.55), swellK * 0.45);
+  float fres = pow(1.0 - max(dot(n, V), 0.0), 2.5);
 
-  // Spiegelung des Himmels an flachen Facetten (Richtung Horizont stärker)
+  // Tiefe -> flach: Täler satt und dunkel, Höhen hell
+  float tone = hN * 0.6 + n.x * 0.35 + swellK * 0.25 + 0.05 + (vRnd - 0.5) * 0.14 + dith * 0.1;
+  vec3 base = mix(uDeep * 0.85, uShallow, smoothstep(0.05, 0.95, tone));
+
+  // Toon-Licht in drei Stufen, Übergänge gerastert
+  float diff = max(dot(n, normalize(vec3(-0.3, 0.8, 0.5))), 0.0) + dith * 0.07;
+  float band = diff > 0.88 ? 1.05 : diff > 0.68 ? 0.84 : 0.66;
+  vec3 light = uAmbient * 0.6 + uLightColor * band * 0.5;
+  vec3 col = base * light;
+
+  // Spektrum-Gelände: laute Frequenzen leuchten in der Wasserfarbe auf
+  col += uShallow * clamp(vSp / max(0.3, uSpecAmpF), 0.0, 1.0) * 0.16;
+  // Durchscheinende Wellenkämme: dünnes Wasser lässt Licht durch
+  float thin = smoothstep(0.3, 1.0, swellK) * (0.35 + 0.65 * (1.0 - n.y));
+  col += uShallow * light * thin * 0.75;
+
+  // Spiegelung des Himmels (Richtung Horizont stärker)
   vec3 sky = mix(uHorizon, uSkyMid, clamp(n.z * 2.0 + 0.3, 0.0, 1.0));
   col = mix(col, sky, clamp(fres * 0.45, 0.0, 0.35));
 
   // Weiches Glanzlicht + Glitzerpfad von Sonne/Mond
-  vec3 R = reflect(-V, n);
-  float sp = max(dot(R, L), 0.0);
-  float distG0 = length(vWorld - cameraPosition);
-  col += uSpec * pow(sp, 48.0) * 0.3 * smoothstep(8.0, 30.0, distG0);
-  float distG = length(vWorld - cameraPosition);
-  float twinkle = hash(floor(vWorld.xz * 4.0) + floor(uTime * (3.0 + uTreble * 6.0)));
-  float far = smoothstep(14.0, 40.0, distG); // nah am Betrachter ruhig, zum Horizont glitzernd
-  float glint = step(0.994 - uTreble * 0.004, sp) * step(0.7, twinkle) * far;
+  float sp = max(dot(reflect(-V, n), L), 0.0);
+  col += uSpec * pow(sp, 48.0) * 0.3 * smoothstep(8.0, 30.0, dist);
+  float twinkle = hash(floor(W * 4.0) + floor(uTime * (3.0 + uTreble * 6.0)));
+  float glint = step(0.994 - uTreble * 0.004, sp) * step(0.7, twinkle) * smoothstep(14.0, 40.0, dist);
   col = mix(col, uGlint, glint * (uNight > 0.5 ? 0.4 : 0.8));
 
-  // Schaumkämme auf hohen Facetten und auf den Brechern
-  float foam = smoothstep(0.86, 0.97, hN) * 0.5;
-  foam = max(foam, smoothstep(0.88, 0.99, vS / max(0.5, uSwellMax)) * 0.7);
-  col = mix(col, uFoam, foam);
+  // Helles Netz auf dem Wasser (wie Licht im Schwimmbad), nur in der Nähe
+  float nearK = 1.0 - smoothstep(16.0, 42.0, dist);
+  float net = smoothstep(0.8, 0.95, lace) * smoothstep(0.45, 0.75, patches) * nearK;
+  col = mix(col, mix(uShallow * light * 1.5, uFoam, 0.3), net * (uNight > 0.5 ? 0.12 : 0.34) * uLively);
+
+  // Schaum: oben auf dem Kamm dicht, nach unten in Fäden ausfransend
+  float crest = max(smoothstep(0.55, 1.0, swellK), smoothstep(0.8, 1.05, hN) * (uNight > 0.5 ? 0.35 : 0.7) * uLively);
+  float foam = smoothstep(0.0, 0.12, crest * 1.25 - (1.0 - lace) - 0.12);
+  // Kielwasser: V hinter dem Jetski plus aufgewühlte Mitte
+  float back = uJetX - 0.9 - vWorld.x;
+  if (back > 0.0 && back < 26.0 && uWake > 0.01) {
+    float az = abs(vWorld.z);
+    float fade = (1.0 - back / 26.0) * uWake;
+    float arm = 1.0 - smoothstep(0.0, 0.3 + back * 0.035, abs(az - 0.25 - back * 0.2));
+    float mid = (1.0 - smoothstep(0.2, 0.55 + back * 0.03, az)) * (1.0 - smoothstep(4.0, 14.0, back));
+    foam = max(foam, smoothstep(0.0, 0.15, max(arm, mid) * fade * 1.3 - (1.0 - lace) * 0.8 - 0.05));
+  }
+  col = mix(col, uFoam * (uNight > 0.5 ? 0.75 : 1.0), foam * 0.85);
 
   // Biolumineszenz nachts: sanfter Schimmer in der Spur, kein Pixelrauschen
   if (uGlow > 0.0) {
     float behind = smoothstep(uJetX + 1.0, uJetX - 6.0, vWorld.x) * smoothstep(uJetX - 45.0, uJetX - 8.0, vWorld.x);
     float lane = exp(-abs(vWorld.z) * 0.45) * behind;
-    float pulse = 0.6 + 0.4 * sin(uTime * 2.0 + vWorld.x * 0.4 + facet * 6.0);
+    float pulse = 0.6 + 0.4 * sin(uTime * 2.0 + W.x * 0.4 + vRnd * 6.0);
     col += vec3(0.15, 0.75, 0.8) * lane * pulse * uGlow * 0.35;
   }
 
   // Nebel Richtung Horizont
-  float dist = length(vWorld - cameraPosition);
   float f = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
   col = mix(col, uFogColor, clamp(f, 0.0, 1.0));
   col += vec3(0.7, 0.8, 1.0) * uFlash * 0.3;
@@ -156,6 +196,39 @@ void main() {
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }`;
+
+// Kleine kachelbare Textur: R = Zellgrenzen (Schaumfäden), G = weiche Flecken
+function laceTexture() {
+  const N = 64, G = 6;
+  const rnd = (x, y, k) => {
+    const v = Math.sin((((x % G) + G) % G) * 127.1 + (((y % G) + G) % G) * 311.7 + k * 74.7) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  const data = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++)
+    for (let x = 0; x < N; x++) {
+      const px = (x / N) * G, py = (y / N) * G;
+      let d1 = 9, d2 = 9;
+      for (let j = -1; j <= 1; j++)
+        for (let i = -1; i <= 1; i++) {
+          const cx = Math.floor(px) + i, cy = Math.floor(py) + j;
+          const d = Math.hypot(cx + rnd(cx, cy, 1) - px, cy + rnd(cx, cy, 2) - py);
+          if (d < d1) [d1, d2] = [d, d1];
+          else if (d < d2) d2 = d;
+        }
+      const a = (x / N) * Math.PI * 2, b = (y / N) * Math.PI * 2;
+      const blot = 0.5 + 0.2 * Math.sin(a + 2 * Math.sin(b)) + 0.18 * Math.sin(2 * b - a + 1.3) + 0.12 * Math.sin(3 * a + b);
+      const o = (y * N + x) * 4;
+      data[o] = 255 * Math.max(0, 1 - (d2 - d1) * 1.6);
+      data[o + 1] = 255 * Math.max(0, Math.min(1, blot));
+      data[o + 3] = 255;
+    }
+  const t = new THREE.DataTexture(data, N, N);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
 
 export class Water {
   constructor() {
@@ -200,29 +273,54 @@ export class Water {
       uNight: { value: 0 },
       uSwellMax: { value: 1 },
       uSpecAmpF: { value: 1.2 },
+      uWake: { value: 0 },
+      uLively: { value: 1 },
+      uLace: { value: laceTexture() },
     };
-    const geo = new THREE.PlaneGeometry(260, 150, 120, 56);
-    geo.rotateX(-Math.PI / 2);
-    geo.translate(0, 0, -55);
-    // Vertices leicht verrauschen -> unregelmäßigere Low-Poly-Facetten
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), z = pos.getZ(i);
-      const n = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
-      const r = n - Math.floor(n);
-      pos.setX(i, x + (r - 0.5) * 1.1);
-      pos.setZ(i, z + (((r * 7.31) % 1) - 0.5) * 0.9);
-    }
-    const mat = new THREE.ShaderMaterial({
-      uniforms: this.uniforms,
-      vertexShader: vert,
-      fragmentShader: frag,
-    });
-    this.mesh = new THREE.Mesh(geo, mat);
-    this.mesh.frustumCulled = false;
+    // Nah: feine Dreiecke rund um den Jetski. Fern: Zeilen werden nach hinten gröber.
+    const near = [];
+    for (let z = 22; z > -23; z -= 1.35) near.push(z);
+    const far = [];
+    for (let z = -21, gap = 2.6; z > -135; z -= gap, gap *= 1.09) far.push(z);
+    this.mesh = new THREE.Group();
+    this.mesh.add(this.makeGrid(near, 1.35, 33), this.makeGrid(far, 3.4, 125));
     this.rippleIndex = 0;
     this.rippleData = Array.from({ length: RIPPLES }, () => ({ u: 0, z: 0, start: -99, strength: 0 }));
     this.swellList = []; // [{x, a, wf, wb}] in Weltkoordinaten (pro Frame gesetzt)
+  }
+
+  makeGrid(rows, cell, halfWidth) {
+    const half = Math.ceil(halfWidth / cell);
+    const cols = half * 2 + 1;
+    const pos = new Float32Array(rows.length * cols * 3);
+    const gap = new Float32Array(rows.length * cols);
+    const index = [];
+    rows.forEach((z, r) => {
+      const g = Math.abs(z - (rows[r + 1] ?? rows[r - 1]));
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        pos.set([c - half, r, z], i * 3);
+        // Randzeilen nicht verwackeln, damit die beiden Gitter dicht anschließen
+        gap[i] = r === 0 || r === rows.length - 1 ? 0 : g;
+        if (r && c) {
+          const a = i - cols - 1, b = i - cols, d = i - 1;
+          index.push(a, b, d, b, i, d);
+        }
+      }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('rowGap', new THREE.BufferAttribute(gap, 1));
+    geo.setIndex(index);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { ...this.uniforms, uCell: { value: cell } },
+      vertexShader: vert,
+      fragmentShader: frag,
+      side: THREE.DoubleSide,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.frustumCulled = false;
+    return m;
   }
 
   setMood(mood, sunDir) {
@@ -316,8 +414,10 @@ export class Water {
     return h;
   }
 
-  update({ time, scroll, amp, chop, mid = 0.3, high = 0.5, specAmp = 1.2, treble, jetX, flash }) {
+  update({ time, scroll, amp, chop, mid = 0.3, high = 0.5, specAmp = 1.2, treble, jetX, flash, wake = 0, lively = 1 }) {
     const u = this.uniforms;
+    u.uWake.value = wake;
+    u.uLively.value = lively;
     u.uMid.value = mid;
     u.uHigh.value = high;
     u.uSpecAmp.value = specAmp;
