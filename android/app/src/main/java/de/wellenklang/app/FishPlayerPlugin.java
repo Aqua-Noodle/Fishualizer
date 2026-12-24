@@ -33,7 +33,6 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import com.google.common.util.concurrent.ListenableFuture;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -63,6 +62,7 @@ public class FishPlayerPlugin extends Plugin {
     private final List<Runnable> pending = new ArrayList<>();
     private boolean ticking = false;
     private int tick = 0;
+    private boolean visible = true;
 
     @Override
     public void load() {
@@ -128,13 +128,14 @@ public class FishPlayerPlugin extends Plugin {
     }
 
     private void ensureTicker() {
-        if (ticking || controller == null || !controller.isPlaying()) return;
+        if (ticking || !visible || controller == null || !controller.isPlaying()) return;
         ticking = true;
         main.postDelayed(this::doTick, 33);
     }
 
     private void doTick() {
-        if (controller == null || !controller.isPlaying()) {
+        // Bildschirm aus / App im Hintergrund: keine Pegel senden (spart Akku)
+        if (!visible || controller == null || !controller.isPlaying()) {
             ticking = false;
             emitState();
             return;
@@ -237,6 +238,21 @@ public class FishPlayerPlugin extends Plugin {
         int index = call.getInt("index", 0);
         long start = call.getData().optLong("position", 0L);
         boolean play = call.getBoolean("play", true);
+        List<MediaItem> list = parseItems(items);
+        if (list == null || list.isEmpty()) {
+            call.reject("Ungültige Warteschlange");
+            return;
+        }
+        withController(() -> {
+            controller.setMediaItems(list, Math.max(0, Math.min(index, list.size() - 1)), start);
+            controller.prepare();
+            controller.setPlayWhenReady(play);
+            call.resolve();
+        });
+    }
+
+    private List<MediaItem> parseItems(JSArray items) {
+        if (items == null) return null;
         List<MediaItem> list = new ArrayList<>();
         try {
             for (int i = 0; i < items.length(); i++) {
@@ -252,13 +268,32 @@ public class FishPlayerPlugin extends Plugin {
                         .build());
             }
         } catch (Exception e) {
+            return null;
+        }
+        return list;
+    }
+
+    /** Reihenfolge um den laufenden Song herum austauschen, ohne die Wiedergabe zu unterbrechen. */
+    @PluginMethod
+    public void updateQueue(PluginCall call) {
+        List<MediaItem> list = parseItems(call.getArray("items"));
+        int index = call.getInt("index", 0);
+        if (list == null || index < 0 || index >= list.size()) {
             call.reject("Ungültige Warteschlange");
             return;
         }
         withController(() -> {
-            controller.setMediaItems(list, Math.max(0, Math.min(index, list.size() - 1)), start);
-            controller.prepare();
-            controller.setPlayWhenReady(play);
+            MediaItem cur = controller.getCurrentMediaItem();
+            if (cur == null || !cur.mediaId.equals(list.get(index).mediaId)) {
+                call.reject("Song hat gewechselt");
+                return;
+            }
+            int at = controller.getCurrentMediaItemIndex();
+            int count = controller.getMediaItemCount();
+            if (at + 1 < count) controller.removeMediaItems(at + 1, count);
+            if (at > 0) controller.removeMediaItems(0, at);
+            if (index + 1 < list.size()) controller.addMediaItems(new ArrayList<>(list.subList(index + 1, list.size())));
+            if (index > 0) controller.addMediaItems(0, new ArrayList<>(list.subList(0, index)));
             call.resolve();
         });
     }
@@ -266,6 +301,8 @@ public class FishPlayerPlugin extends Plugin {
     @PluginMethod
     public void play(PluginCall call) {
         withController(() -> {
+            if (controller.getPlaybackState() == Player.STATE_ENDED) controller.seekTo(0, 0);
+            if (controller.getPlaybackState() == Player.STATE_IDLE) controller.prepare();
             controller.play();
             call.resolve();
         });
@@ -293,6 +330,7 @@ public class FishPlayerPlugin extends Plugin {
         int index = call.getInt("index", 0);
         withController(() -> {
             controller.seekTo(index, 0);
+            if (controller.getPlaybackState() == Player.STATE_IDLE) controller.prepare();
             controller.play();
             call.resolve();
         });
@@ -300,9 +338,10 @@ public class FishPlayerPlugin extends Plugin {
 
     @PluginMethod
     public void setRepeat(PluginCall call) {
-        boolean one = call.getBoolean("one", false);
+        String mode = call.getString("mode", "off");
         withController(() -> {
-            controller.setRepeatMode(one ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+            controller.setRepeatMode("one".equals(mode) ? Player.REPEAT_MODE_ONE
+                    : "all".equals(mode) ? Player.REPEAT_MODE_ALL : Player.REPEAT_MODE_OFF);
             call.resolve();
         });
     }
@@ -329,32 +368,21 @@ public class FishPlayerPlugin extends Plugin {
     @PluginMethod
     public void setArtwork(PluginCall call) {
         String b64 = call.getString("base64");
-        int index = call.getInt("index", -1);
         if (b64 == null) {
             call.reject("kein Bild");
             return;
         }
         byte[] data = Base64.decode(b64, Base64.DEFAULT);
-        withController(() -> {
-            int idx = index >= 0 ? index : controller.getCurrentMediaItemIndex();
-            if (idx < 0 || idx >= controller.getMediaItemCount()) {
-                call.resolve();
-                return;
-            }
-            MediaItem item = controller.getMediaItemAt(idx);
-            MediaItem updated = item.buildUpon()
-                    .setMediaMetadata(item.mediaMetadata.buildUpon()
-                            .setArtworkData(data, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                            .build())
-                    .build();
-            controller.replaceMediaItem(idx, updated);
+        main.post(() -> {
+            PlaybackService.setArtwork(data);
             call.resolve();
         });
     }
 
     @PluginMethod
     public void getState(PluginCall call) {
-        main.post(() -> call.resolve(state()));
+        // auf die Verbindung warten, sonst sieht laufende Musik beim App-Start wie „nichts läuft“ aus
+        withController(() -> call.resolve(state()));
     }
 
     // ------------------------------------------------------------------ Bild-im-Bild
@@ -381,6 +409,28 @@ public class FishPlayerPlugin extends Plugin {
         JSObject o = new JSObject();
         o.put("active", active);
         instance.notifyListeners("pip", o);
+    }
+
+    static void notifyError(String title) {
+        if (instance == null) return;
+        JSObject o = new JSObject();
+        o.put("title", title);
+        instance.notifyListeners("playerror", o);
+    }
+
+    @Override
+    protected void handleOnStart() {
+        visible = true;
+        main.post(() -> {
+            if (controller == null) return;
+            emitState();
+            ensureTicker();
+        });
+    }
+
+    @Override
+    protected void handleOnStop() {
+        visible = false;
     }
 
     @Override

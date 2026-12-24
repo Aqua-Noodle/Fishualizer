@@ -172,7 +172,6 @@ export class MazeVisualizer {
     this.duration = 180;
     this.map = null;
     this.plan = null;
-    this.pendingDir = null;
     this.size = { w: 400, h: 240 };
     this.minimap = null;
     this.setEnvironment(composeEnvironment('day', 'clear'));
@@ -198,27 +197,24 @@ export class MazeVisualizer {
     this.seed = seed >>> 0;
     this.duration = duration && duration > 5 ? duration : map?.duration || 180;
     this.map = map || null;
-    this.plan = planSong(this.seed, this.map, this.duration);
-    this.collected = new Set();
+    this.lastT = 0;
+    this.wander = null;
     this.finished = false;
-    this.pendingDir = null;
-    if (env) this.setEnvironment(env, true);
-    else this.setEnvironment(randomEnvironment(this.env?.id), true);
+    this.plan = planSong(this.seed, this.map, this.duration);
+    this.setEnvironment(env || randomEnvironment(this.env?.id), true);
     this.buildWorld();
   }
 
-  // Analyse fertig: früh im Song neu bauen, sonst ab der aktuellen Position neu planen
+  // Analyse fertig: gleiches Labyrinth, aber die Schritte liegen jetzt auf den Beats
   setCourse(map) {
     if (!map) return;
     this.map = map;
     this.duration = map.duration || this.duration;
     if (this.lastT < 4) {
-      this.plan = planSong(this.seed, map, this.duration);
-      this.collected = new Set();
-      this.buildWorld();
-    } else {
-      this.replan(null);
-    }
+      this.plan = planSong(this.seed, map, this.duration, this.plan.maze);
+      this.placeNotes();
+      this.lastStepIdx = -1;
+    } else this.replanAt(this.stepIndexAt(this.lastT) + 1);
   }
 
   rerollEnvironment() {
@@ -245,18 +241,15 @@ export class MazeVisualizer {
 
   // ------------------------------------------------------------ Welt bauen
   buildWorld() {
-    // alte Welt inkl. Texturen/Materialien freigeben (die geteilten Sprite-Texturen bleiben)
-    const keep = new Set([this.explorerTex, this.trophyTex, this.torchTex, ...this.noteTexs]);
+    // alte Welt freigeben (Sprites teilen sich Textur und Material, die bleiben)
     for (const c of [...this.world.children]) {
       this.world.remove(c);
-      c.traverse((o) => {
-        o.geometry?.dispose();
-        const m = o.material;
-        if (m) {
-          if (m.map && !keep.has(m.map) && !keep.has(m.map.source?.data && m.map)) m.map.dispose();
-          m.dispose();
-        }
-      });
+      c.geometry.dispose();
+      if (!c.userData.setFrame) {
+        c.material.map?.dispose();
+        c.material.dispose();
+      }
+      c.dispose?.();
     }
     const { maze } = this.plan;
     const rng = makeRng(this.seed ^ 0x51);
@@ -289,11 +282,9 @@ export class MazeVisualizer {
 
     // Boden
     const fw = maze.w * C, fh = maze.h * C;
-    const floorTex = theme.floor.clone();
-    floorTex.needsUpdate = true;
-    floorTex.repeat.set(maze.w * 2, maze.h * 2);
+    const floorTex = theme.floor;
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(fw + 40, fh + 40), new THREE.MeshLambertMaterial({ map: floorTex }));
-    floorTex.repeat.set((fw + 40) / 1, (fh + 40) / 1);
+    floorTex.repeat.set(fw + 40, fh + 40);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(fw / 2 - C / 2, 0, fh / 2 - C / 2);
     this.world.add(floor);
@@ -301,7 +292,7 @@ export class MazeVisualizer {
     // Spur der besuchten Felder (für die Draufsicht)
     const tile = new THREE.PlaneGeometry(C * 0.7, C * 0.7);
     tile.rotateX(-Math.PI / 2);
-    this.trail = new THREE.InstancedMesh(tile, new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55, depthWrite: false }), Math.min(4000, this.plan.steps.length + 10));
+    this.trail = new THREE.InstancedMesh(tile, new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55, depthWrite: false }), maze.w * maze.h);
     this.trail.count = 0;
     this.trail.position.y = 0.02;
     this.world.add(this.trail);
@@ -313,21 +304,12 @@ export class MazeVisualizer {
 
     // Entdeckerin (nur in der Draufsicht sichtbar)
     this.explorer = spritePlane(this.explorerTex, 16, 22, 0.05, { frames: 2 });
+    this.explorer.scale.setScalar(1.7);
     this.explorer.visible = this.view === 'top';
     this.world.add(this.explorer);
 
-    // Noten auf starken Beats entlang des Weges
     this.notes = [];
-    const strong = new Set((this.map?.beats || []).filter((b) => b.s > 0.72).map((b) => Math.round(b.t * 20)));
-    this.plan.steps.forEach((st, i) => {
-      if (i === 0 || i === this.plan.steps.length - 1) return;
-      if (!strong.has(Math.round(st.t * 20)) && rng() > 0.08) return;
-      const n = spritePlane(this.noteTexs[i % this.noteTexs.length], 10, 12, 0.035, { anchorBottom: false });
-      n.position.set(st.x * C, 0.75, st.y * C);
-      n.userData.step = i;
-      this.world.add(n);
-      this.notes.push(n);
-    });
+    this.placeNotes();
 
     // Fackeln nachts / bei Gewitter
     this.torches = [];
@@ -342,13 +324,34 @@ export class MazeVisualizer {
           const t = spritePlane(this.torchTex, 8, 16, 0.035, { frames: 2, anchorBottom: false });
           t.position.set(x * C + d.dx * (C / 2 - THICK / 2 - 0.02), 1.05, y * C + d.dy * (C / 2 - THICK / 2 - 0.02));
           t.rotation.y = yawOf(-d.dx, -d.dy);
-          t.material.fog = false;
           this.world.add(t);
           this.torches.push(t);
         }
     }
     this.lastStepIdx = -1;
     this.drawMinimap(0);
+  }
+
+  // Noten auf starken Beats entlang des Weges
+  placeNotes() {
+    for (const n of this.notes) {
+      this.world.remove(n);
+      n.geometry.dispose();
+    }
+    this.notes = [];
+    const rng = makeRng(this.seed ^ 0x77);
+    const strong = new Set((this.map?.beats || []).filter((b) => b.s > 0.72).map((b) => Math.round(b.t * 20)));
+    const used = new Set();
+    this.plan.steps.forEach((st, i) => {
+      const key = st.y * this.plan.maze.w + st.x;
+      if (i === 0 || i === this.plan.steps.length - 1 || used.has(key)) return;
+      if (!strong.has(Math.round(st.t * 20)) && rng() > 0.08) return;
+      used.add(key);
+      const n = spritePlane(this.noteTexs[i % this.noteTexs.length], 10, 12, 0.035, { anchorBottom: false });
+      n.position.set(st.x * C, 0.75, st.y * C);
+      this.world.add(n);
+      this.notes.push(n);
+    });
   }
 
   // ------------------------------------------------------------ Planung
@@ -365,42 +368,47 @@ export class MazeVisualizer {
     return lo;
   }
 
-  replan(dirAbs) {
+  // Weg ab Schritt k neu planen; dirAbs (0–3) erzwingt dort eine Richtung
+  replanAt(k, dirAbs = null) {
     const st = this.plan.steps;
-    const i = this.stepIndexAt(this.lastT);
-    const anchor = st[Math.min(i + 1, st.length - 1)];
-    const { maze } = this.plan;
-    let first = null;
-    if (dirAbs) {
-      const d = DIRS[dirAbs];
-      if (!isOpen(maze, anchor.x, anchor.y, d)) return false;
-      first = [anchor.x + d.dx, anchor.y + d.dy];
-    }
+    k = Math.min(k, st.length - 1);
+    const anchor = st[k];
+    const d = dirAbs === null ? null : DIRS[dirAbs];
     const beats = stepBeats(this.map, this.duration);
     const end = beats.length ? beats[beats.length - 1] : this.duration - 1;
-    const tail = replanFrom(maze, anchor, first, beats, end, this.seed);
-    this.plan.steps = [...st.slice(0, Math.min(i + 1, st.length - 1)), ...tail];
-    // Noten an neue Zeitpunkte binden: nur noch über Zellen einsammeln
-    for (const n of this.notes) n.userData.step = -1;
-    return true;
+    const tail = replanFrom(this.plan.maze, anchor, d && [anchor.x + d.dx, anchor.y + d.dy], beats, end, this.seed);
+    this.plan.steps = [...st.slice(0, k), ...tail];
   }
 
-  // Wischgeste: 'left' | 'right' | 'up' | 'down' (nur Ego-Perspektive)
+  // Wischgeste: 'left' | 'right' | 'up' | 'down' (nur Ego-Perspektive).
+  // Gilt für die nächste Stelle, an der die Richtung frei ist (bis zu 4 Felder voraus).
   swipe(dir) {
-    if (this.view !== 'first' || this.finished) return { ok: false, reason: 'view' };
+    if (this.view !== 'first') return { ok: false, reason: 'view' };
+    if (this.finished) return { ok: false };
+    const rel = { up: 0, right: 1, down: 2, left: 3 }[dir];
+    const { maze } = this.plan;
+    if (this.wander) {
+      const w = this.wander;
+      const facing = DIRS.findIndex((d) => d.dx === w.to[0] - Math.round(w.from[0]) && d.dy === w.to[1] - Math.round(w.from[1]));
+      if (facing < 0 || !isOpen(maze, w.to[0], w.to[1], DIRS[(facing + rel) % 4])) return { ok: false };
+      w.want = (facing + rel) % 4;
+      return { ok: true };
+    }
     const st = this.plan.steps;
     const i = this.stepIndexAt(this.lastT);
-    const a = st[i], b = st[Math.min(i + 1, st.length - 1)];
-    let fdx = b.x - a.x, fdy = b.y - a.y;
-    if (!fdx && !fdy) {
-      fdx = Math.round(-Math.sin(this.yaw));
-      fdy = Math.round(-Math.cos(this.yaw));
+    for (let k = i + 1; k <= i + 4 && k < st.length - 1; k++) {
+      const a = st[k - 1], b = st[k];
+      const facing = DIRS.findIndex((d) => d.dx === b.x - a.x && d.dy === b.y - a.y);
+      if (facing < 0) continue;
+      const abs = (facing + rel) % 4;
+      if (!isOpen(maze, b.x, b.y, DIRS[abs])) {
+        if (dir === 'up') break; // geradeaus ist hier zu Ende
+        continue;
+      }
+      this.replanAt(k, abs);
+      return { ok: true };
     }
-    const facing = DIRS.findIndex((d) => d.dx === fdx && d.dy === fdy);
-    if (facing < 0) return { ok: false };
-    const rel = { up: 0, right: 1, down: 2, left: 3 }[dir];
-    const abs = (facing + rel) % 4;
-    return { ok: this.replan(abs) };
+    return { ok: false };
   }
 
   tap() {
@@ -466,10 +474,13 @@ export class MazeVisualizer {
   }
 
   // ------------------------------------------------------------ Umherwandern (Pause)
-  wanderPose(dt, startCell, energy) {
-    const { maze } = this.plan;
+  wanderPose(dt, i, energy) {
+    const { maze, steps } = this.plan;
     if (!this.wander) {
-      this.wander = { from: [startCell.x, startCell.y], to: [startCell.x, startCell.y], prev: null, t: 0, dur: 0.5, yaw0: this.yaw ?? 0 };
+      // genau dort weitergehen, wo die Kamera gerade steht
+      const to = steps[Math.min(i + 1, steps.length - 1)];
+      const from = this.camPos ? [this.camPos.x / C, this.camPos.z / C] : [steps[i].x, steps[i].y];
+      this.wander = { from, to: [to.x, to.y], prev: null, t: 0, dur: 1.8, yaw0: this.yaw ?? 0 };
     }
     const w = this.wander;
     // ruhig: ~1,8 s pro Feld, mit Mikrofon-Pegel etwas flotter
@@ -483,7 +494,9 @@ export class MazeVisualizer {
       const opts = DIRS.filter((d) => isOpen(maze, cx, cy, d)).map((d) => [cx + d.dx, cy + d.dy]);
       const fwd = opts.filter((c) => !(w.prev && c[0] === w.prev[0] && c[1] === w.prev[1]));
       const pool = fwd.length ? fwd : opts;
-      w.to = pool[Math.floor(Math.random() * pool.length)] || w.from;
+      const forced = w.want != null && DIRS[w.want];
+      w.want = null;
+      w.to = forced ? [cx + forced.dx, cy + forced.dy] : pool[Math.floor(Math.random() * pool.length)] || w.from;
       w.dur = Math.max(0.7, 1.8 - energy * 1.1);
     }
     const q = clamp01(w.t / w.dur);
@@ -510,9 +523,9 @@ export class MazeVisualizer {
     let i, a, x, z, moving, moveQ;
     if (!playing) {
       // Pause / kein Song: langsames, zufälliges Umherwandern
-      i = this.lastStepIdx >= 0 ? this.lastStepIdx : this.stepIndexAt(t);
+      i = this.stepIndexAt(t);
       a = st[i];
-      const w = this.wanderPose(dt, a, sm.energy);
+      const w = this.wanderPose(dt, i, sm.energy);
       ({ x, z, moving, moveQ } = w);
       this.wasPlaying = false;
     } else {
@@ -542,7 +555,7 @@ export class MazeVisualizer {
 
     // neuer Schritt erreicht -> Effekte, Spur, Noten
     if (i !== this.lastStepIdx) {
-      if (i > this.lastStepIdx && playing) {
+      if (i > this.lastStepIdx && this.lastStepIdx >= 0 && playing) {
         if (this.view === 'top') this.sparkle(a.x * C, 0.05, a.y * C, 6, [this.theme.top, '#ffffff']);
         this.flash = Math.max(this.flash, 0.05);
       }
@@ -550,25 +563,21 @@ export class MazeVisualizer {
       this.trail.count = 0;
       const tm = new THREE.Matrix4();
       const seen = new Set();
-      const goalCells = new Set();
       for (let k = 0; k <= i; k++) {
-        const s = st[k];
-        const key = s.y * 10000 + s.x;
+        const key = st[k].y * 10000 + st[k].x;
         if (seen.has(key)) continue;
         seen.add(key);
-        tm.makeTranslation(s.x * C, 0, s.y * C);
-        this.trail.setMatrixAt(this.trail.count, tm);
-        this.trail.setColorAt(this.trail.count, new THREE.Color(goalCells.has(key) ? '#ffd23f' : this.theme.top));
-        if (++this.trail.count >= this.trail.instanceMatrix.count) break;
+        tm.makeTranslation(st[k].x * C, 0, st[k].y * C);
+        this.trail.setMatrixAt(this.trail.count++, tm);
       }
+      this.trail.material.color.set(this.theme.top);
       this.trail.instanceMatrix.needsUpdate = true;
-      if (this.trail.instanceColor) this.trail.instanceColor.needsUpdate = true;
       this.drawMinimap(i);
       for (const n of this.notes) {
-        if (!n.visible) continue;
+        if (n.userData.taken || !playing) continue;
         const cx = Math.round(n.position.x / C), cy = Math.round(n.position.z / C);
         if (cx === a.x && cy === a.y) {
-          n.visible = false;
+          n.userData.taken = true;
           this.sparkle(n.position.x, 0.8, n.position.z, 18);
         }
       }
@@ -583,7 +592,7 @@ export class MazeVisualizer {
     // Drops (aus der Analyse) -> Feuerwerk über dem Labyrinth
     if (this.map && playing) {
       for (const d of this.map.drops || []) {
-        if (d <= t && d > t - dt * 1.5) {
+        if (d <= t && d > t - dt) {
           this.flash = 0.35;
           for (let k = 0; k < 3; k++) this.fireworkAt(x + (Math.random() - 0.5) * 10, z - 8 - Math.random() * 6);
         }
@@ -591,18 +600,21 @@ export class MazeVisualizer {
     }
 
     // Musik-Reaktion: Wände leuchten im Bass, Nebel lichtet sich bei Energie
-    const glowCol = new THREE.Color(this.env.ui.accent);
-    this.wallMat.emissive.copy(glowCol).multiplyScalar(sm.bass * 0.18 + this.flash * 0.4);
+    this.wallMat.emissive.set(this.env.ui.accent).multiplyScalar(sm.bass * 0.18 + this.flash * 0.4);
     this.scene.fog.density = this.view === 'first' ? this.baseFog * (1.15 - sm.energy * 0.45) : this.baseFog * 0.25;
 
     // Ziel & Noten animieren
     this.trophy.position.y = 0.15 + Math.sin(this.time * 2) * 0.08;
-    this.trophy.rotation.y = this.time * 1.5;
+    // nur zeichnen, was nah genug ist – der Nebel verschluckt den Rest ohnehin
+    const near = (o) => Math.abs(o.position.x - x) + Math.abs(o.position.z - z) < 22;
     for (const n of this.notes) {
-      n.position.y = 0.75 + Math.sin(this.time * 3 + n.position.x) * 0.08;
-      n.rotation.y = this.time * 2;
+      n.visible = !n.userData.taken && near(n);
+      if (n.visible) n.position.y = 0.75 + Math.sin(this.time * 3 + n.position.x) * 0.08;
     }
-    for (const tch of this.torches) tch.userData.setFrame(Math.floor(this.time * 8 + tch.position.x) % 2);
+    for (const tch of this.torches) {
+      tch.visible = near(tch);
+      if (tch.visible) tch.userData.setFrame(Math.floor(this.time * 8 + tch.position.x) % 2);
+    }
     if (Math.random() < dt * 6) {
       this.glow.spawn({
         x: this.trophy.position.x + (Math.random() - 0.5) * 0.8, y: 0.3, z: this.trophy.position.z + (Math.random() - 0.5) * 0.8,
@@ -612,7 +624,10 @@ export class MazeVisualizer {
     // Wetter
     if (this.env.extras.snow || this.env.extras.rain) {
       const rain = this.env.extras.rain;
-      for (let k = 0; k < (rain ? 3 : 1); k++) {
+      this.rainAcc = (this.rainAcc || 0) + dt * 60 * (rain ? 3 : 1);
+      const drops = Math.min(12, Math.floor(this.rainAcc));
+      this.rainAcc -= Math.floor(this.rainAcc);
+      for (let k = 0; k < drops; k++) {
         this.particles.spawn({
           x: x + (Math.random() - 0.5) * 16, y: 6, z: z + (Math.random() - 0.5) * 16,
           vx: 0, vy: rain ? -14 : -1.2, vz: 0,
@@ -639,13 +654,20 @@ export class MazeVisualizer {
       this.explorer.position.set(ex, 0, ez);
       this.explorer.rotation.y = 0;
       this.explorer.userData.setFrame(moving ? Math.floor(moveQ * 2) % 2 : 0);
-      cam.position.set(ex, 13, ez + 8.5);
+      cam.position.set(ex, 11, ez + 7.5);
       cam.lookAt(ex, 0, ez + 0.5);
-      this.explorer.lookAt(cam.position.x, 0, cam.position.z);
+      this.explorer.lookAt(cam.position);
       this.lamp.position.set(ex, 2, ez);
     }
-    this.trophy.lookAt(cam.position.x, this.trophy.position.y, cam.position.z);
-    for (const n of this.notes) n.lookAt(cam.position.x, n.position.y, cam.position.z);
+    // Sprites zur Kamera drehen; von oben gesehen größer, damit man sie erkennt
+    const top = this.view === 'top';
+    const face = (o) => {
+      o.scale.setScalar(top ? 1.8 : 1);
+      if (top) o.lookAt(cam.position);
+      else o.lookAt(cam.position.x, o.position.y, cam.position.z);
+    };
+    face(this.trophy);
+    for (const n of this.notes) if (n.visible) face(n);
 
     this.flash *= Math.exp(-dt * 6);
     this.sky.update(this.time, sm.energy, sm.treble, this.flash * 0.5);

@@ -53,7 +53,7 @@ void main() {
   if (uAurora > 0.0) {
     float a = atan(d.x, d.z);
     float wave = sin(a * 3.0 + uTime * 0.15 + sin(a * 7.0 + uTime * 0.4) * 0.8);
-    float center = 0.32 + wave * 0.08;
+    float center = 0.24 + wave * 0.06;
     float curtain = smoothstep(0.22, 0.0, abs(y - center)) * smoothstep(0.05, 0.15, y);
     float rays = 0.55 + 0.45 * sin(a * 60.0 + uTime * 1.3 + sin(a * 13.0) * 4.0);
     float k = curtain * rays * (0.5 + uEnergy * 0.9) * uAurora;

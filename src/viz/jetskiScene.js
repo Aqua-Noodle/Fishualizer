@@ -4,7 +4,7 @@ import { Water } from './water.js';
 import { Particles } from './particles.js';
 import {
   ChunkLayer, makeIsland, makeLighthouse, makeCloud, setCloudLook, makeMountain,
-  makeBuoy, spritePlane, pixelTexture, makePalmTextures,
+  makeBuoy, spritePlane, removeSprite, pixelTexture, makePalmTextures,
 } from './scenery.js';
 import { drawJetski, drawGull, drawDolphin, drawMoon, drawFish, makeStrip } from './pixelart.js';
 import { makeRng, hashString } from './rng.js';
@@ -78,8 +78,7 @@ export class JetskiVisualizer {
     this.fishes = [];
     this.liveSwells = [];
     this.nextGull = 2;
-    this.nextIdleSwell = 2;
-    this.phys = { y: 0, vy: 0, air: false, lastSurfV: 0, prevSurf: null, rot: 0 };
+    this.phys = { y: 0, vy: 0, air: false, rot: 0, reset: true };
     this.trick = null;
 
     this.setEnvironment(composeEnvironment('day', 'clear'));
@@ -128,7 +127,7 @@ export class JetskiVisualizer {
     const strip = makeStrip(['ride', 'bob', 'air', 'lean', 'cheer', 'stand'].map((p) => drawJetski(p)));
     this.jetTex = pixelTexture(strip.canvas);
     this.jetBasePx = this.pxAt(0);
-    this.jet = spritePlane(this.jetTex, 56, 46, this.jetBasePx, { frames: 6 });
+    this.jet = spritePlane(this.jetTex, 56, 46, this.jetBasePx, { frames: 6, ownMaterial: true });
     this.jetBottomOffset = 3 * this.jetBasePx;
     this.scene.add(this.jet);
 
@@ -148,7 +147,7 @@ export class JetskiVisualizer {
     this.palmTex = makePalmTextures();
 
     const moonTex = pixelTexture(drawMoon().toCanvas());
-    this.moon = spritePlane(moonTex, 24, 24, 1, { anchorBottom: false });
+    this.moon = spritePlane(moonTex, 24, 24, 1, { anchorBottom: false, ownMaterial: true });
     this.moon.material.fog = false;
     this.moon.material.depthWrite = false;
     this.moon.renderOrder = -5;
@@ -215,14 +214,16 @@ export class JetskiVisualizer {
     this.scroll = 0;
     this.liveSwells = [];
     this.phys.air = false;
-    this.phys.prevSurf = null;
+    this.phys.reset = true;
     this.trick = null;
+    this.specU0 = null;
     this.setEnvironment(env || randomEnvironment(this.env?.id));
   }
 
   setCourse(map) {
     this.course = map ? buildCourse(map, makeRng(this.seed ^ 0x9e3779b9)) : null;
     this.liveSwells = [];
+    this.specU0 = null;
     this.syncEventIndices(this.lastSongTime);
   }
 
@@ -257,8 +258,10 @@ export class JetskiVisualizer {
     this.buildLayers();
     this.particles.clear();
     this.glowParticles.clear();
-    this.gulls.forEach((g) => this.scene.remove(g.mesh));
+    for (const c of [...this.gulls, ...this.dolphins, ...this.fishes]) removeSprite(this.scene, c.mesh);
     this.gulls = [];
+    this.dolphins = [];
+    this.fishes = [];
   }
 
   buildLayers() {
@@ -359,7 +362,7 @@ export class JetskiVisualizer {
   onDrop() {
     this.punch = 1;
     this.flash = Math.max(this.flash, 0.22);
-    if (this.env.weather !== 'snow') for (let i = 0; i < 3; i++) this.spawnDolphin(i * 0.25);
+    if (this.env.weather !== 'snow' && this.dolphins.length < 3) for (let i = 0; i < 3; i++) this.spawnDolphin(i * 0.25);
     const e = this.env.extras;
     if (e.fireworks) for (let i = 0; i < 4; i++) setTimeout(() => this.firework(), i * 250);
     if (e.lightning) this.lightning();
@@ -493,17 +496,17 @@ export class JetskiVisualizer {
   }
 
   // ------------------------------------------------------------ Brecher (Swells)
-  collectSwells(speed, damp = 1, useCourse = true) {
+  collectSwells(damp, useCourse) {
     const s = this.scroll;
     const out = [];
     const env = (dist) => {
       // wachsen, wenn sie näher kommen; verebben hinter dem Jetski
       if (dist >= 0) return Math.pow(clamp01((62 - dist) / 42), 0.8);
-      return clamp01(1 + dist / 18);
+      return clamp01(1 + dist / 9);
     };
     if (this.course && useCourse) {
       const list = this.course.swells;
-      for (let i = lowerBoundBy(list, s - 20, 'u'); i < list.length && out.length < 6; i++) {
+      for (let i = lowerBoundBy(list, s - 9, 'u'); i < list.length && out.length < 6; i++) {
         const w = list[i];
         const dist = w.u - s;
         if (dist > 62) break;
@@ -544,7 +547,7 @@ export class JetskiVisualizer {
       this.liveSpec.set(front, vals);
       for (const key of this.liveSpec.keys()) if (key < u0) this.liveSpec.delete(key);
     }
-    if (u0 !== this.specU0 || true) {
+    if (u0 !== this.specU0) {
       this.specU0 = u0;
       this.water.setSpectrum(u0, (u) => this.liveSpec.get(u) || null);
     }
@@ -561,9 +564,14 @@ export class JetskiVisualizer {
     this.time += dt;
     // Pause: Wasser beruhigt sich fast vollständig. Mikrofon: Live-Wellen aus dem Pegel.
     const active = playing || mic;
-    this.calm = (this.calm ?? 0) + ((active ? 0 : 1) - (this.calm ?? 0)) * (1 - Math.exp(-dt * 1.5));
+    const calmTo = playing ? 0 : mic ? 1 - clamp01((live?.energy ?? 0) * 4) : 1;
+    this.calm = (this.calm ?? 1) + (calmTo - (this.calm ?? 1)) * (1 - Math.exp(-dt * (calmTo > (this.calm ?? 1) ? 1.5 : 5)));
     const damp = 1 - 0.92 * this.calm;
-    const useCourse = this.course && !mic;
+    const useCourse = !!this.course && !mic;
+    if (useCourse !== this.wasCourse) {
+      this.wasCourse = useCourse;
+      this.specU0 = null; // Quelle der Wellen hat gewechselt -> Fenster neu füllen
+    }
     const sm = this.smooth;
     const k = 1 - Math.exp(-dt * 6);
     sm.energy += ((live?.energy ?? 0.25) - sm.energy) * k;
@@ -574,11 +582,12 @@ export class JetskiVisualizer {
     // Kursposition
     const t = songTime;
     const prevScroll = this.scroll;
-    const jumped = Math.abs(t - this.lastSongTime) > 0.6 || t < this.lastSongTime - 0.01;
+    const jumped = Math.abs(t - this.lastSongTime) > 0.6 || t < this.lastSongTime - 0.25;
     if (jumped) {
       this.syncEventIndices(t);
       this.phys.air = false;
-      this.phys.prevSurf = null;
+      this.phys.reset = true;
+      this.trick = null;
     }
     if (useCourse && (playing || t > 0)) {
       this.scroll = this.course.sAt(t);
@@ -588,13 +597,15 @@ export class JetskiVisualizer {
     let ds = this.scroll - prevScroll;
     if (Math.abs(ds) > 20) ds = 0;
     this.lastSongTime = t;
-    const speed = Math.max(0.1, Math.abs(ds) / Math.max(dt, 1e-3));
+    // geglättet, damit schwankende Bildzeiten die Physik nicht stören
+    this.speed = (this.speed ?? 6) + (Math.min(30, Math.abs(ds) / Math.max(dt, 1e-3)) - (this.speed ?? 6)) * (1 - Math.exp(-dt * 8));
+    const speed = Math.max(0.1, this.speed);
 
     // Wellen
     const energy = useCourse && playing ? Math.max(this.course.energyAt(t), sm.energy * 0.8) : sm.energy;
     const amp = (0.13 + energy * 0.42 + sm.bass * 0.12) * env.waveScale * damp;
     const chop = 0.5 + sm.treble * 1.5;
-    this.collectSwells(speed, damp, useCourse);
+    this.collectSwells(damp, useCourse);
     this.updateSpectrum(active, live, useCourse);
     const wv = (env.waveBoost || 1) * damp;
     this.water.update({
@@ -610,16 +621,17 @@ export class JetskiVisualizer {
     if (playing) this.processEvents(t, surf);
 
     // ---- Jetski-Physik: folgt der Oberfläche, hebt an steilen Kämmen ab
+    // Geschwindigkeit der Oberfläche kommt aus der Wellenform selbst (nicht aus der
+    // Differenz zweier Bilder) -> Sprünge sind auf schnellen und langsamen Handys gleich.
     const p = this.phys;
-    if (p.prevSurf === null) {
-      p.prevSurf = surf;
+    const H = 0.04;
+    const surfV = (surf - this.water.heightAt(jx - speed * H, 0)) / H;
+    if (p.reset) {
+      p.reset = false;
+      p.air = false;
       p.y = surf;
       p.vy = 0;
-      p.lastSurfV = 0;
     }
-    const surfV = (surf - p.prevSurf) / Math.max(dt, 1e-3);
-    p.prevSurf = surf;
-    let landed = false;
     if (p.air) {
       p.vy -= G * dt;
       p.y += p.vy * dt;
@@ -628,28 +640,24 @@ export class JetskiVisualizer {
         p.air = false;
         p.y = surf;
         p.vy = surfV;
-        landed = impact > 3;
-        if (landed) {
+        if (impact > 3) {
           this.sprayBurst(jx, surf, Math.min(50, 10 + Math.round(impact * 3)), Math.min(2.2, 0.6 + impact * 0.12));
           this.water.addRipple(this.scroll, 0, this.time, Math.min(2, 0.5 + impact * 0.12));
           this.shake = Math.min(0.6, impact * 0.04);
-          if (this.trick && !this.trick.done) this.trick.t0 = this.time - this.trick.dur * 0.98; // sanft abschließen
         }
+        if (this.trick) this.trick.landed = true;
       }
     } else {
-      const acc = (surfV - p.lastSurfV) / Math.max(dt, 1e-3);
-      if (p.lastSurfV > 1.6 && acc < -G) {
-        // Kamm überfahren: die Welle fällt schneller weg als die Schwerkraft -> Absprung
+      p.y = surf;
+      p.vy = surfV;
+      // Kamm überfahren: fällt die Welle voraus schneller weg, als die Schwerkraft zieht?
+      const ahead = this.water.heightAt(jx + speed * H, 0);
+      if (surfV > 1.8 && ahead < surf + surfV * H - 0.5 * G * H * H) {
         p.air = true;
-        p.vy = p.lastSurfV * 1.2;
-        p.y = surf;
+        p.vy = surfV * 1.2;
         this.sprayBurst(jx - 0.6, surf, 16, 1.1);
-      } else {
-        p.y = surf;
-        p.vy = surfV;
       }
     }
-    p.lastSurfV = surfV;
     const height = p.y - surf;
 
     // Ausrichtung
@@ -664,6 +672,7 @@ export class JetskiVisualizer {
     let sx = 1;
     if (this.trick) {
       const tr = this.trick;
+      if (tr.landed) tr.t0 -= dt * 2; // nach der Landung zügig, aber ohne Sprung zu Ende drehen
       const q = clamp01((this.time - tr.t0) / tr.dur);
       if (tr.type === 'backflip') finalRot += Math.PI * 2 * ease(q);
       else if (tr.type === 'frontflip') finalRot -= Math.PI * 2 * ease(q);
@@ -692,7 +701,9 @@ export class JetskiVisualizer {
 
     // ---- Kielwasser
     if (!p.air && height < 0.2 && speed > 1.5) {
-      const n = Math.min(4, 1 + Math.floor(speed / 7));
+      this.wakeAcc = (this.wakeAcc || 0) + dt * 60 * Math.min(3, 0.6 + speed / 9);
+      const n = Math.min(8, Math.floor(this.wakeAcc));
+      this.wakeAcc -= n;
       const glowWake = env.extras.glow;
       for (let i = 0; i < n; i++) {
         this.particles.spawn({
@@ -702,14 +713,14 @@ export class JetskiVisualizer {
           life: glowWake ? 0.6 : 0.9 + Math.random() * 0.6, gravity: 0.8, drag: 0.8,
         });
       }
-      if (Math.random() < 0.3 + energy * 0.5) {
+      if (Math.random() < (0.3 + energy * 0.5) * dt * 60) {
         this.particles.spawn({
           x: jx - 1.15, y: p.y + 0.25, z: (Math.random() - 0.5) * 0.3,
           vx: -2 - Math.random() * 2, vy: 2 + Math.random() * 2.5 * (0.5 + energy), vz: Math.random() - 0.5,
           color: env.water.foam, size: 0.08, life: 0.5, gravity: 9,
         });
       }
-      if (glowWake && Math.random() < 0.7) {
+      if (glowWake && Math.random() < 0.7 * dt * 60) {
         this.glowParticles.spawn({
           x: jx - 1 + Math.random() * 0.6, y: p.y + 0.02, z: (Math.random() - 0.5) * 1.2,
           vx: 0, vy: 0, vz: (Math.random() - 0.5) * 1.4,
@@ -719,7 +730,7 @@ export class JetskiVisualizer {
     }
 
     // ---- Bojen
-    this.placeGates(waterYAt(this.water));
+    this.placeGates();
 
     // ---- Kulisse
     const halfFar = Math.tan(THREE.MathUtils.degToRad(this.fov / 2)) * (this.cam.z + 230) * this.camera.aspect;
@@ -757,7 +768,7 @@ export class JetskiVisualizer {
     this.renderer.render(this.scene, cam);
   }
 
-  placeGates(waterY) {
+  placeGates() {
     const c = this.course;
     for (const g of this.gatePool) g.visible = false;
     if (!c) return;
@@ -772,13 +783,16 @@ export class JetskiVisualizer {
       pair.position.set(x, 0, 0);
       const since = g.hit ? this.time - g.hit : 99;
       pair.userData.buoys.forEach((b, j) => {
-        b.position.y = waterY(x, b.position.z) - 0.3 + (since < 0.4 ? Math.sin(since * 20) * 0.15 * (1 - since / 0.4) : 0);
+        b.position.y = this.water.heightAt(x, b.position.z) - 0.3 + (since < 0.4 ? Math.sin(since * 20) * 0.15 * (1 - since / 0.4) : 0);
         b.rotation.z = Math.sin(this.time * 1.7 + j + g.u) * 0.12;
         if (b.userData.color !== g.color) {
           b.userData.color = g.color;
           const top = b.children[1];
-          top.material = top.material.clone();
-          top.material.vertexColors = false;
+          if (!top.userData.own) {
+            top.userData.own = true;
+            top.material = top.material.clone();
+            top.material.vertexColors = false;
+          }
           top.material.color.set(g.color);
         }
         const light = b.userData.light;
@@ -802,7 +816,9 @@ export class JetskiVisualizer {
       this.rain.geometry.attributes.position.needsUpdate = true;
     }
     if (this.env.extras.snow) {
-      const n = Math.random() < dt * 40 ? 2 : 0;
+      this.snowAcc = (this.snowAcc || 0) + dt * 60;
+      const n = Math.floor(this.snowAcc);
+      this.snowAcc -= n;
       for (let i = 0; i < n; i++) {
         this.particles.spawn({
           x: this.jetX - 15 + Math.random() * 45, y: 14 + Math.random() * 4, z: -20 + Math.random() * 28,
@@ -828,7 +844,7 @@ export class JetskiVisualizer {
       g.mesh.position.y += Math.sin(g.phase * 1.3) * dt * 0.5;
       g.mesh.userData.setFrame(Math.floor(g.phase * 5) % 2);
       if (g.mesh.position.x < -g.halfW - 3) {
-        this.scene.remove(g.mesh);
+        removeSprite(this.scene, g.mesh);
         return false;
       }
       return true;
@@ -838,7 +854,7 @@ export class JetskiVisualizer {
       const q = (this.time - d.start) / d.dur;
       if (q < 0) return true;
       if (q > 1) {
-        this.scene.remove(d.mesh);
+        removeSprite(this.scene, d.mesh);
         return false;
       }
       const m = d.mesh;
@@ -861,7 +877,7 @@ export class JetskiVisualizer {
     this.fishes = this.fishes.filter((f) => {
       const q = (this.time - f.start) / f.dur;
       if (q > 1) {
-        this.scene.remove(f.mesh);
+        removeSprite(this.scene, f.mesh);
         return false;
       }
       const x = f.x0 + (q - 0.5) * 2.5;
@@ -880,8 +896,4 @@ export class JetskiVisualizer {
       });
     }
   }
-}
-
-function waterYAt(water) {
-  return (x, z) => water.heightAt(x, z);
 }

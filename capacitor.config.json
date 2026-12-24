@@ -1,6 +1,6 @@
 {
   "appId": "de.wellenklang.app",
-  "appName": "Wellenklang",
+  "appName": "Fishualizer",
   "webDir": "dist",
   "android": {
     "allowMixedContent": false

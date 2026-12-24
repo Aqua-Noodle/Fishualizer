@@ -1,6 +1,6 @@
 <!doctype html><html><body style="background:#111;color:#eee;font:13px monospace"><pre id="o"></pre>
 <script type="module">
-import { analyzeTrack } from '../src/audio/trackmap.js';
+import { analyzeTrack } from '../src/audio/analyze.js';
 // Testtöne: Dur- und Moll-Akkordfolgen, langsam/schnell
 function song(chords, bpm, secs = 20, sr = 22050, drums = true) {
   const n = secs * sr, d = new Float32Array(n), beat = 60 / bpm;

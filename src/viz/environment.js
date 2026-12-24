@@ -60,7 +60,7 @@ export const TIMES = [
     weight: 22,
     ui: { accent: '#7fb2ff', accent2: '#c9a8ff' },
     sky: { top: '#03061a', mid: '#0d1840', horizon: '#243a72' },
-    sun: { elev: 0.35, azim: 0.3, color: '#dfe8ff', size: 0.05, glow: 0.35, isMoon: true },
+    sun: { elev: 0.12, azim: 0.3, color: '#dfe8ff', size: 0.05, glow: 0.35, isMoon: true },
     light: { color: '#a9bcff', intensity: 0.85, ambient: '#33468a', ambientIntensity: 1.0 },
     water: { deep: '#0a1a44', shallow: '#2a4f9a', foam: '#8fe9f2', spec: '#cfe0ff', glint: '#e8f0ff' },
     fog: { color: '#13224d', density: 0.012 },
@@ -225,7 +225,7 @@ export function themedEnvironment(category) {
   env.mazeTheme = th.maze;
   if (th.fireworks) env.extras.fireworks = true;
   env.themed = category.id;
-  env.name = `${category.name} · ${env.name}`;
+  if (env.name !== category.name) env.name = `${category.name} · ${env.name}`;
   env.icon = category.icon;
   return env;
 }

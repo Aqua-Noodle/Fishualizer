@@ -18,7 +18,7 @@ export async function checkForUpdate() {
   const latest = Number((rel.tag_name || '').replace(/\D+/g, '')) || 0;
   const apk = (rel.assets || []).find((a) => a.name.endsWith('.apk'));
   if (latest > BUILD_NUMBER && apk) {
-    return { status: 'available', build: latest, url: apk.browser_download_url, notes: rel.body || '', name: rel.name || rel.tag_name };
+    return { status: 'available', build: latest, url: apk.browser_download_url, notes: (rel.body || '').split('\n').filter((l) => !/^(Co-Authored-By|Claude-Session):/.test(l)).join('\n').trim(), name: rel.name || rel.tag_name };
   }
   return { status: 'current', build: latest };
 }

@@ -59,9 +59,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="Wellenklang-build-${BUILD_NUMBER}.apk"
+          APK="Fishualizer-build-${BUILD_NUMBER}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$APK"
-          NOTES="$(git log -1 --pretty=%B)"
+          NOTES="$(git log -1 --pretty=%B | grep -vE '^(Co-Authored-By|Claude-Session):')"
           gh release create "build-${BUILD_NUMBER}" "$APK" \
-            --title "Wellenklang Build ${BUILD_NUMBER}" \
+            --title "Fishualizer Build ${BUILD_NUMBER}" \
             --notes "$NOTES"

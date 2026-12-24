@@ -5,14 +5,15 @@
 <script type="module">
 import { VizManager } from '../src/viz/manager.js';
 import { composeEnvironment } from '../src/viz/environment.js';
-import { analyzeTrack } from '../src/audio/trackmap.js';
+import { analyzeTrack } from '../src/audio/analyze.js';
+import { unpackMap } from '../src/audio/trackmap.js';
 import { makeTestSongWav } from './synth.js';
 const q = new URLSearchParams(location.search);
 const W = +(q.get('w') || 800), H = +(q.get('h') || 480);
 const cv = document.getElementById('c'); cv.style.width = W + 'px'; cv.style.height = H + 'px';
 const m = new VizManager(cv);
 m.resize(W, H);
-const map = await analyzeTrack(makeTestSongWav());
+const map = unpackMap(await analyzeTrack(makeTestSongWav()));
 const viz = q.get('viz') || 'jetski';
 await m.setActive(viz);
 if (viz === 'maze') m.active.setMinimap(document.getElementById('mini'));
@@ -33,5 +34,6 @@ for (let i = 0; i < steps; i++) {
 }
 if (viz==='maze') log.push(JSON.stringify(m.active.camPos), m.active.yaw.toFixed(2), m.active.plan.steps.length, m.active.plan.maze.w+'x'+m.active.plan.maze.h, JSON.stringify(m.active.plan.steps.slice(0,6)));
 document.getElementById('log').textContent = `${viz} t=${t.toFixed(2)} swells=${m.active.course?.swells?.map(s=>s.t.toFixed(1)).join(',') ?? ''}\n${log.join(' ')}`;
+window.m = m;
 window.done = true;
 </script></body></html>

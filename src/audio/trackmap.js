@@ -1,51 +1,74 @@
 // Analysiert einen kompletten Song vorab und erzeugt eine "Streckenkarte":
 // Energieverlauf, Bass-Einsätze (Beats) mit Stärke und große Momente (Drops).
-// Damit kann der Visualizer Rampen so platzieren, dass der Sprung genau auf
+// Damit kann der Visualizer Brecher so platzieren, dass der Sprung genau auf
 // dem Beat passiert.
 
 import { spectralAnalysis, estimateTempo, summarizeFeatures, BAND_COUNT } from './features.js';
 
-export const MAP_VERSION = 3;
-const SR = 22050;
+export const MAP_VERSION = 4;
+export const ANALYSIS_RATE = 22050;
 const HOP = 512;
+const PACK = 4; // Energieverlauf nur jeden 4. Wert speichern (er ist ohnehin stark geglättet)
 
-export async function analyzeTrack(arrayBuffer) {
-  const ctx = new OfflineAudioContext(1, 1, SR);
-  const buf = await ctx.decodeAudioData(arrayBuffer.slice(0));
-  const n = buf.length;
-  const mono = new Float32Array(n);
-  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-    const d = buf.getChannelData(ch);
-    for (let i = 0; i < n; i++) mono[i] += d[i] / buf.numberOfChannels;
+// Kompaktes Speicherformat: rund 30 KB pro Song statt 200 KB
+export function packMap(m) {
+  const n = Math.ceil(m.energy.length / PACK);
+  const energy = new Uint8Array(n);
+  for (let i = 0; i < n; i++) energy[i] = Math.round(m.energy[i * PACK] * 255);
+  return {
+    version: MAP_VERSION,
+    duration: m.duration,
+    dt: m.dt * PACK,
+    features: m.features,
+    bandFps: m.bandFps,
+    bandCount: m.bandCount,
+    bands: m.bands instanceof Uint8Array ? m.bands : Uint8Array.from(m.bands),
+    energy,
+    beatT: Float32Array.from(m.beats, (b) => b.t),
+    beatS: Uint8Array.from(m.beats, (b) => Math.round(b.s * 255)),
+    drops: m.drops,
+  };
+}
+
+export function unpackMap(p) {
+  return {
+    ...p,
+    energy: Float32Array.from(p.energy, (x) => x / 255),
+    beats: Array.from(p.beatT, (t, i) => ({ t, s: p.beatS[i] / 255 })),
+  };
+}
+
+// Reine Berechnung (läuft im Worker). channels: Float32Array pro Kanal.
+export function analyzeChannels(channels, sampleRate) {
+  const n = channels[0].length;
+  const mono = channels[0];
+  if (channels.length > 1) {
+    for (let ch = 1; ch < channels.length; ch++) for (let i = 0; i < n; i++) mono[i] += channels[ch][i];
+    for (let i = 0; i < n; i++) mono[i] /= channels.length;
   }
+  const buf = { sampleRate, duration: n / sampleRate };
   const frames = Math.floor(n / HOP);
   const dt = HOP / buf.sampleRate;
   const rms = new Float32Array(frames);
   const bass = new Float32Array(frames);
-  const high = new Float32Array(frames);
 
-  // Einfache Filter: Tiefpass (~150 Hz) für Bass, Differenz für Höhen
+  // Einfache Filter: Tiefpass (~150 Hz) für den Bass
   const a = Math.exp((-2 * Math.PI * 150) / buf.sampleRate);
-  let lp = 0, lp2 = 0, prev = 0;
+  let lp = 0, lp2 = 0;
   for (let f = 0; f < frames; f++) {
-    let sr = 0, sb = 0, sh = 0;
+    let sr = 0, sb = 0;
     for (let k = 0; k < HOP; k++) {
       const x = mono[f * HOP + k];
       lp = (1 - a) * x + a * lp;
       lp2 = (1 - a) * lp + a * lp2;
-      const hp = x - prev;
-      prev = x;
       sr += x * x;
       sb += lp2 * lp2;
-      sh += hp * hp;
     }
     rms[f] = Math.sqrt(sr / HOP);
     bass[f] = Math.sqrt(sb / HOP);
-    high[f] = Math.sqrt(sh / HOP);
   }
 
   const energy = normalize(smooth(rms, Math.round(1.2 / dt)), 0.97);
-  const highN = normalize(smooth(high, Math.round(0.3 / dt)), 0.97);
 
   // Onset-Funktion: positiver Anstieg der (log-)Bass-Energie + etwas Breitband
   const onset = new Float32Array(frames);
@@ -97,19 +120,17 @@ export async function analyzeTrack(arrayBuffer) {
   const tempo = estimateTempo(onset, dt);
   const features = summarizeFeatures({ spec, tempo, rms, drops, duration: buf.duration });
 
-  return {
-    version: MAP_VERSION,
+  return packMap({
     duration: buf.duration,
     dt,
     features,
     bandFps: spec.bandFps,
     bandCount: BAND_COUNT,
     bands: spec.bands,
-    energy: Array.from(energy, (x) => Math.round(x * 1000) / 1000),
-    high: Array.from(highN, (x) => Math.round(x * 1000) / 1000),
-    beats: beats.map((b) => ({ t: Math.round(b.t * 1000) / 1000, s: Math.round(b.s * 1000) / 1000 })),
+    energy,
+    beats,
     drops,
-  };
+  });
 }
 
 function smooth(arr, w) {
@@ -147,7 +168,7 @@ function lowerBound(arr, v) {
   return lo;
 }
 
-// Aus der Streckenkarte einen Kurs bauen: Position s(t), Rampen, Bojen.
+// Aus der Streckenkarte einen Kurs bauen: Position s(t), Brecher, Bojen.
 export function buildCourse(map, rng) {
   const { dt, energy, beats } = map;
   const speedOf = (e) => 7 + 10 * e;
@@ -208,5 +229,5 @@ export function buildCourse(map, rng) {
       splashes.push({ t: b.t, s: b.s });
     }
   }
-  return { sAt, tAt, bandsAt, speedAt, swells, gates, splashes, drops: map.drops, energyAt: (t) => energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0, highAt: (t) => map.high[Math.max(0, Math.min(map.high.length - 1, Math.floor(t / dt)))] || 0 };
+  return { sAt, tAt, bandsAt, speedAt, swells, gates, splashes, drops: map.drops, energyAt: (t) => energy[Math.max(0, Math.min(energy.length - 1, Math.floor(t / dt)))] || 0 };
 }

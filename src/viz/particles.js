@@ -40,7 +40,7 @@ export class Particles {
     this.grav = new Float32Array(capacity);
     this.world = new Uint8Array(capacity);
     this.drag = new Float32Array(capacity);
-    this.next = 0;
+    this.count = 0; // lebende Partikel liegen immer lückenlos vorne
 
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -62,8 +62,7 @@ export class Particles {
   }
 
   spawn({ x, y, z, vx = 0, vy = 0, vz = 0, color = '#ffffff', size = 3, life = 1, gravity = 0, world = true, drag = 0 }) {
-    const i = this.next;
-    this.next = (this.next + 1) % this.cap;
+    const i = this.count < this.cap ? this.count++ : Math.floor(Math.random() * this.cap);
     this.pos[i * 3] = x;
     this.pos[i * 3 + 1] = y;
     this.pos[i * 3 + 2] = z;
@@ -84,12 +83,13 @@ export class Particles {
   }
 
   update(dt, scrollDelta) {
-    for (let i = 0; i < this.cap; i++) {
+    let i = 0;
+    while (i < this.count) {
+      this.life[i] -= dt;
       if (this.life[i] <= 0) {
-        this.alpha[i] = 0;
+        this.move(--this.count, i);
         continue;
       }
-      this.life[i] -= dt;
       const k = i * 3;
       const d = Math.max(0, 1 - this.drag[i] * dt);
       this.vel[k] *= d;
@@ -100,16 +100,28 @@ export class Particles {
       this.pos[k + 2] += this.vel[k + 2] * dt;
       const t = this.life[i] / this.maxLife[i];
       this.alpha[i] = t < 0.3 ? t / 0.3 : 1;
+      i++;
     }
-    const a = this.points.geometry.attributes;
-    a.position.needsUpdate = true;
-    a.color.needsUpdate = true;
-    a.size.needsUpdate = true;
-    a.alpha.needsUpdate = true;
+    const g = this.points.geometry;
+    this.points.visible = this.count > 0;
+    g.setDrawRange(0, this.count);
+    if (!this.count) return;
+    for (const name of ['position', 'color', 'size', 'alpha']) {
+      const at = g.attributes[name];
+      at.clearUpdateRanges();
+      at.addUpdateRange(0, this.count * at.itemSize);
+      at.needsUpdate = true;
+    }
+  }
+
+  // letzten Partikel auf den freien Platz ziehen
+  move(from, to) {
+    if (from === to) return;
+    for (const a of [this.pos, this.col, this.vel]) for (let c = 0; c < 3; c++) a[to * 3 + c] = a[from * 3 + c];
+    for (const a of [this.size, this.alpha, this.life, this.maxLife, this.grav, this.world, this.drag]) a[to] = a[from];
   }
 
   clear() {
-    this.life.fill(0);
-    this.alpha.fill(0);
+    this.count = 0;
   }
 }

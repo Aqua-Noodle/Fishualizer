@@ -50,6 +50,11 @@ public class FxProcessor extends BaseAudioProcessor {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw new UnhandledAudioFormatException(inputAudioFormat);
         }
+        return inputAudioFormat;
+    }
+
+    /** Puffer erst beim Flush anlegen: bis dahin läuft noch Ton im alten Format durch. */
+    private void allocate() {
         sampleRate = inputAudioFormat.sampleRate;
         channels = Math.max(1, inputAudioFormat.channelCount);
         lowpass = new Biquad[channels];
@@ -70,7 +75,6 @@ public class FxProcessor extends BaseAudioProcessor {
         delayLen = (int) (sampleRate * 0.36f);
         delay = new float[channels][delayLen];
         delayIndex = 0;
-        return inputAudioFormat;
     }
 
     @Override
@@ -94,6 +98,7 @@ public class FxProcessor extends BaseAudioProcessor {
         boolean useRadio = radio > 0.002f;
         boolean useEcho = echo > 0.002f;
         boolean useHall = hall > 0.002f;
+        boolean anyFx = useLp || useRadio || useEcho || useHall;
         float echoSend = echo * 0.75f;
         float hallSend = hall * 0.9f * 0.12f;
         float drive = (float) Math.tanh(4.0);
@@ -117,8 +122,9 @@ public class FxProcessor extends BaseAudioProcessor {
                 if (useHall || reverb[c].active()) {
                     y += reverb[c].process(x * hallSend);
                 }
-                // weiches Begrenzen
-                if (y > 1f || y < -1f) y = (float) Math.tanh(y);
+                // weiches, stufenloses Begrenzen – nur wenn ein Effekt den Pegel verändert
+                float mag = Math.abs(y);
+                if (anyFx && mag > 0.8f) y = Math.signum(y) * (0.8f + 0.2f * (float) Math.tanh((mag - 0.8f) / 0.2f));
                 out.putShort((short) Math.max(-32768, Math.min(32767, Math.round(y * 32767f))));
                 mono += y;
             }
@@ -154,8 +160,13 @@ public class FxProcessor extends BaseAudioProcessor {
 
     @Override
     protected void onFlush() {
-        if (delay != null) for (float[] d : delay) Arrays.fill(d, 0f);
-        if (reverb != null) for (Reverb r : reverb) r.clear();
+        if (inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount <= 0) return;
+        if (delay == null || inputAudioFormat.sampleRate != sampleRate || inputAudioFormat.channelCount != channels) {
+            allocate();
+            return;
+        }
+        for (float[] d : delay) Arrays.fill(d, 0f);
+        for (Reverb r : reverb) r.clear();
     }
 
     @Override

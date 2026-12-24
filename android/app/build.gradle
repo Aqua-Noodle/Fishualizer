@@ -16,7 +16,7 @@ android {
         // Build-Nummer kommt aus GitHub Actions (fortlaufend), damit Updates erkannt werden
         def buildNumber = (System.getenv("BUILD_NUMBER") ?: "1").toInteger()
         versionCode buildNumber
-        versionName "0.1.${buildNumber}"
+        versionName "0.4.${buildNumber}"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

@@ -4,10 +4,10 @@
 //          berechneten Strecken (wenige KB pro Song).
 // Browser (Entwicklung): Import einzelner Dateien oder ganzer Ordner in IndexedDB.
 import { isNative, FishPlayer } from './audio/backend.js';
-import { MAP_VERSION } from './audio/trackmap.js';
+import { MAP_VERSION, packMap, unpackMap } from './audio/trackmap.js';
 
-const DB_NAME = 'wellenklang';
-const DB_VERSION = 2;
+const DB_NAME = 'wellenklang'; // alter App-Name; bleibt, damit deine Daten erhalten bleiben
+const DB_VERSION = 3;
 let dbPromise = null;
 
 function db() {
@@ -18,6 +18,7 @@ function db() {
         const d = req.result;
         if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('maps')) d.createObjectStore('maps', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('features')) d.createObjectStore('features', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv', { keyPath: 'k' });
       };
       req.onsuccess = () => resolve(req.result);
@@ -54,30 +55,45 @@ export async function kvSet(k, v) {
 // ---------------------------------------------------------------- Streckenkarten
 export async function getMap(id) {
   const rec = await tx('maps', 'readonly', (s) => s.get(id));
-  return rec && rec.map && rec.map.version === MAP_VERSION ? rec.map : null;
+  return rec?.map?.version === MAP_VERSION ? unpackMap(rec.map) : null;
 }
 
-export async function putMap(id, map) {
-  await tx('maps', 'readwrite', (s) => s.put({ id, map }));
+export async function putMap(id, packed) {
+  await tx('maps', 'readwrite', (s) => s.put({ id, map: packed }));
+  await putFeatures(id, packed.features);
 }
 
-// Nur die Merkmale aller analysierten Songs (für die Stimmungen)
+export async function putFeatures(id, f) {
+  await tx('features', 'readwrite', (s) => s.put({ id, f }));
+}
+
+// Merkmale aller analysierten Songs (für die Stimmungen) – klein und schnell geladen
 export async function allFeatures() {
-  const out = new Map();
+  const all = await tx('features', 'readonly', (s) => s.getAll());
+  return new Map((all || []).map((r) => [r.id, r.f]));
+}
+
+// Karten aus Version 0.3 ins kompakte Format umwandeln, statt alles neu zu analysieren
+export async function migrateMaps() {
+  if (await kvGet('mapsV4')) return;
   const d = await db();
   await new Promise((resolve, reject) => {
-    const t = d.transaction('maps', 'readonly');
-    const req = t.objectStore('maps').openCursor();
-    req.onsuccess = () => {
-      const c = req.result;
-      if (!c) return resolve();
+    const t = d.transaction(['maps', 'features'], 'readwrite');
+    const feats = t.objectStore('features');
+    t.objectStore('maps').openCursor().onsuccess = (e) => {
+      const c = e.target.result;
+      if (!c) return;
       const m = c.value.map;
-      if (m && m.version === MAP_VERSION && m.features) out.set(c.value.id, m.features);
+      if (m?.version === 3 && m.features) {
+        c.update({ id: c.value.id, map: packMap(m) });
+        feats.put({ id: c.value.id, f: m.features });
+      } else if (m?.version !== MAP_VERSION) c.delete();
       c.continue();
     };
-    req.onerror = () => reject(req.error);
+    t.oncomplete = resolve;
+    t.onerror = t.onabort = () => reject(t.error);
   });
-  return out;
+  await kvSet('mapsV4', true);
 }
 
 // ---------------------------------------------------------------- Ordner (Android)
@@ -90,9 +106,25 @@ export function defaultFolders(allSongs) {
   return [...tops].filter((t) => /^(music|musik)$/i.test(t)).map((t) => `${t}/`);
 }
 
-export function inFolders(song, folders) {
-  const f = song.folder || '';
-  return folders.some((p) => f.toLowerCase().startsWith(p.toLowerCase()));
+// Ordner-Regeln: { 'Music/': true, 'Music/Fitness/': false } – die genaueste Regel gewinnt.
+// So bleiben lose Dateien in „Music“ drin, wenn man nur einen Unterordner abwählt.
+export function folderOn(path, rules) {
+  const f = (path || '').toLowerCase();
+  let best = -1, on = false;
+  for (const [p, v] of Object.entries(rules)) {
+    if (p.length > best && f.startsWith(p.toLowerCase())) {
+      best = p.length;
+      on = v;
+    }
+  }
+  return on;
+}
+
+export function setFolderRule(rules, path, on) {
+  const low = path.toLowerCase();
+  const next = Object.fromEntries(Object.entries(rules).filter(([p]) => !p.toLowerCase().startsWith(low)));
+  if (folderOn(path, next) !== on) next[path] = on;
+  return next;
 }
 
 // Alle Ordner mit Anzahl (inkl. übergeordneter Ordner)

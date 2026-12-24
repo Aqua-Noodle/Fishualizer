@@ -2,11 +2,15 @@
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 
 let ctx = null;
+let idle = 0;
 let enabled = true;
 
 function ac() {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   if (ctx.state === 'suspended') ctx.resume();
+  // nach kurzer Ruhe schlafen legen (spart Akku)
+  clearTimeout(idle);
+  idle = setTimeout(() => ctx.suspend(), 3000);
   return ctx;
 }
 

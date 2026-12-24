@@ -1,9 +1,9 @@
-# Wellenklang 🌊🎵
+# Fishualizer 🌊🎵
 
 Musik-Player für Android mit einem verspielten Low-Poly-/Pixelart-Visualizer:
 Eine Jetski-Fahrerin fährt über ein Meer, das sich zur Musik bewegt.
 
-## Was drin ist (Version 0.3)
+## Was drin ist (Version 0.4)
 
 - **Player**: liest Musik direkt aus den Ordnern des Handys (Standard: „Music“/„Musik“, weitere wählbar) –
   es wird nichts kopiert. Favoriten, Playlists, Ordner abspielen, Suche, Zufallsmix

@@ -95,23 +95,24 @@ export function withDetours(maze, path, target, rng) {
     for (const nb of neighbors(maze, x, y)) {
       if (total >= target - 1) break;
       if (onPath.has(key(nb)) || used.has(key(nb))) continue;
-      // zufällig in den Seitengang hinein, bis Sackgasse oder Restbudget erreicht
-      const budget = Math.floor((target - total) / 2);
-      if (budget < 1) break;
-      const walk = [nb];
-      used.add(key(nb));
-      let cur = nb, last = [x, y];
-      while (walk.length < budget) {
-        const next = neighbors(maze, cur[0], cur[1]).filter((c) => !(c[0] === last[0] && c[1] === last[1]) && !onPath.has(key(c)));
-        if (!next.length) break;
-        const n2 = next[Math.floor(rng() * next.length)];
-        used.add(key(n2));
-        walk.push(n2);
-        last = cur;
-        cur = n2;
-      }
-      const back = walk.slice(0, -1).reverse();
-      const detour = [...walk, ...back, [x, y]];
+      // Seitengang erkunden (mit Verzweigungen), solange das Schritt-Budget reicht
+      const detour = [];
+      const explore = (cell, from) => {
+        used.add(key(cell));
+        detour.push(cell);
+        const next = neighbors(maze, cell[0], cell[1]).filter((c) => !used.has(key(c)) && !onPath.has(key(c)));
+        if (next.length > 1 && rng() < 0.5) next.reverse();
+        depth++;
+        for (const c of next) {
+          if (total + detour.length + depth + 2 > target) break;
+          explore(c, cell);
+        }
+        depth--;
+        detour.push(from);
+      };
+      let depth = 0;
+      if (target - total < 2) break;
+      explore(nb, [x, y]);
       inserts.set(idx, [...(inserts.get(idx) || []), ...detour]);
       total += detour.length;
     }
@@ -132,7 +133,7 @@ export function timeSteps(cells, beatTimes, t0, tEnd) {
   if (T <= 0) return steps;
   if (beats.length >= T) {
     for (let i = 1; i <= T; i++) {
-      const j = Math.round((i * (beats.length - 1)) / T);
+      const j = Math.ceil((i * beats.length) / T) - 1; // streng steigend, letzter Schritt = letzter Beat
       steps.push({ x: cells[i][0], y: cells[i][1], t: beats[j] });
     }
   } else {
@@ -160,32 +161,37 @@ export function stepBeats(map, duration) {
       last = b.t;
     }
   }
-  if (out.length < 10) {
-    for (let t = 1; t < end; t += 0.5) out.push(t);
-    out.sort((a, b) => a - b);
+  // ruhige Stellen ohne Beats: gemächlich weitergehen statt stehen zu bleiben
+  const full = [];
+  let prev = 0;
+  for (const t of [...out, end]) {
+    const gaps = Math.floor((t - prev) / 1.1);
+    for (let k = 1; k <= gaps; k++) full.push(prev + ((t - prev) * k) / (gaps + 1));
+    full.push(t);
+    prev = t;
   }
-  return out;
+  return full.filter((t, i) => i === 0 || t - full[i - 1] > 0.05);
 }
 
-// Komplettes Labyrinth + Plan für einen Song
-export function planSong(seed, map, duration) {
-  const beats = stepBeats(map, duration);
-  const target = beats.length;
-  let chosen = null;
+// Labyrinth eines Songs: hängt nur von Seed und Länge ab – also immer gleich,
+// egal ob die Musik schon analysiert ist.
+export function mazeForSong(seed, duration) {
+  const target = Math.max(10, Math.round(duration) / 0.55);
+  let maze = null;
   for (let s = 3; s <= 60; s++) {
-    const w = Math.max(3, Math.round(s * 1.3));
-    const h = s;
-    const maze = generateMaze(w, h, makeRng(seed ^ (s * 7919)));
-    const sp = shortestPath(maze, maze.start, maze.goal);
-    chosen = { maze, sp, s };
-    if (sp.length - 1 >= target * 0.5) break;
+    maze = generateMaze(Math.max(3, Math.round(s * 1.3)), s, makeRng(seed ^ (s * 7919)));
+    if (shortestPath(maze, maze.start, maze.goal).length - 1 >= target * 0.42) break;
   }
-  const { maze } = chosen;
-  let cells = chosen.sp;
-  if (cells.length - 1 < target) cells = withDetours(maze, cells, target, makeRng(seed ^ 0xabc));
+  return maze;
+}
+
+// Weg durchs Labyrinth: Schritte auf den Beats, Ziel zum Songende
+export function planSong(seed, map, duration, maze = mazeForSong(seed, duration)) {
+  const beats = stepBeats(map, duration);
+  let cells = shortestPath(maze, maze.start, maze.goal);
+  if (cells.length - 1 < beats.length) cells = withDetours(maze, cells, beats.length, makeRng(seed ^ 0xabc));
   const end = beats.length ? beats[beats.length - 1] : duration - 1;
-  const steps = timeSteps(cells, beats, 0, end);
-  return { maze, steps, beats, duration };
+  return { maze, steps: timeSteps(cells, beats, 0, end), duration };
 }
 
 // Neu planen ab einem Ankerpunkt (z. B. nach Wischgeste oder neuer Analyse)
@@ -198,5 +204,5 @@ export function replanFrom(maze, anchor, firstCell, beats, end, seed) {
   }
   const remaining = beats.filter((b) => b > anchor.t + 0.2 && b <= end);
   if (route.length - 1 < remaining.length) route = withDetours(maze, route, remaining.length, makeRng(seed ^ Math.floor(anchor.t * 1000)));
-  return timeSteps(route, beats, anchor.t, Math.max(end, anchor.t + route.length * 0.3));
+  return timeSteps(route, beats, anchor.t, Math.max(end, anchor.t + route.length * 0.12));
 }

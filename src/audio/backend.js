@@ -15,7 +15,8 @@ class Backend extends EventTarget {
     this.index = -1;
     this.tempo = 1;
     this.vinyl = false;
-    this.repeatOne = false;
+    this.repeat = 'off'; // 'off' | 'all' | 'one'
+    this.clock = { at: 0, t: 0 };
     this.amounts = Object.fromEntries(EFFECTS.map((e) => [e.id, e.default]));
     this.active = Object.fromEntries(EFFECTS.map((e) => [e.id, false]));
     this.live = { energy: 0, bass: 0, mid: 0, treble: 0, beat: false, beatStrength: 0 };
@@ -36,7 +37,6 @@ class Backend extends EventTarget {
     const now = performance.now();
     const flux = bass - this.bassAvg;
     this.bassAvg += (bass - this.bassAvg) * 0.08;
-    L.beat = false;
     if (flux > 0.12 && bass > 0.3 && now - this.lastBeat > 200) {
       L.beat = true;
       L.beatStrength = Math.min(1, flux * 3);
@@ -44,8 +44,32 @@ class Backend extends EventTarget {
     }
   }
 
+  // Gleichmäßig laufende Song-Uhr: kleine Korrekturen werden eingeschlichen statt
+  // zu springen (sonst zuckt der Visualizer), große Sprünge (Spulen) gelten sofort.
+  smoothTime(target, running) {
+    const c = this.clock;
+    const now = performance.now();
+    const el = ((now - c.at) / 1000) * this.tempo;
+    c.at = now;
+    const free = c.t + el;
+    const err = target - free;
+    if (!running || el > 0.5 || Math.abs(err) > 0.3) c.t = target;
+    else c.t = free + err * Math.min(1, el * 3);
+    return c.t;
+  }
+
+  // Pegel abholen; ein Beat wird genau einmal gemeldet
+  takeLive() {
+    const out = { ...this.live };
+    this.live.beat = false;
+    return out;
+  }
+
   next() {
     if (this.index < this.queue.length - 1) this.skipTo(this.index + 1);
+    else if (this.repeat === 'all' && this.queue.length) this.skipTo(0);
+    else return false;
+    return true;
   }
 
   prev() {
@@ -58,11 +82,15 @@ class Backend extends EventTarget {
   }
 }
 
+const toItem = (s) => ({ id: s.id, uri: s.uri, title: s.title, artist: s.artist || '', album: s.album || '' });
+
 // ------------------------------------------------------------------ Android
 class NativeBackend extends Backend {
   constructor() {
     super();
-    this.state = { playing: false, position: 0, duration: 0, stamp: Date.now(), speed: 1 };
+    this.state = { playing: false, playWhenReady: false, position: 0, duration: 0, stamp: Date.now(), speed: 1, state: 1 };
+    this.expect = null;
+    this.wasPaused = true;
     FishPlayer.addListener('state', (s) => this.onState(s));
     FishPlayer.addListener('levels', (l) => {
       const L = this.live;
@@ -72,19 +100,24 @@ class NativeBackend extends Backend {
       L.energy = l.energy;
       this.detectBeat(l.bass);
     });
+    FishPlayer.addListener('playerror', (e) => this.emit('error', e.title));
     FishPlayer.addListener('pip', (p) => this.emit('pip', p.active));
     FishPlayer.getState().then((s) => this.onState(s)).catch(() => {});
   }
 
   onState(s) {
     if (!s || !s.ready) return;
-    const wasPlaying = this.state.playing;
+    // Direkt nach einem Songwechsel können noch Meldungen zum alten Song eintreffen
+    if (this.expect) {
+      if (s.id !== this.expect.id && Date.now() < this.expect.until) return;
+      this.expect = null;
+    }
     this.state = {
       playing: s.playing,
       playWhenReady: s.playWhenReady,
       position: s.position / 1000,
       duration: s.duration > 0 ? s.duration / 1000 : 0,
-      stamp: Date.now(),
+      stamp: s.stamp || Date.now(),
       speed: s.speed || 1,
       state: s.state,
     };
@@ -95,15 +128,28 @@ class NativeBackend extends Backend {
         this.emit('track', this.current);
       }
     }
-    if (wasPlaying !== s.playing) this.emit(s.playing ? 'play' : 'pause');
-    // Ende der Warteschlange
-    if (s.state === 4 && !s.playing) this.emit('queueend');
+    this.syncPaused();
+  }
+
+  syncPaused() {
+    if (this.paused === this.wasPaused) return;
+    this.wasPaused = this.paused;
+    this.emit(this.paused ? 'pause' : 'play');
+  }
+
+  // Sofort auf den neuen Song umschalten, ohne auf Android zu warten
+  switchState(play, position = 0) {
+    const s = this.current;
+    this.expect = s ? { id: s.id, until: Date.now() + 1500 } : null;
+    this.state = { ...this.state, playing: false, playWhenReady: play, position, duration: (s?.duration || 0) / 1000, stamp: Date.now(), state: 2 };
+    this.syncPaused();
   }
 
   get currentTime() {
     const st = this.state;
-    if (!st.playing) return st.position;
-    return Math.min(st.duration || 1e9, st.position + ((Date.now() - st.stamp) / 1000) * st.speed);
+    if (!st.playing) return this.smoothTime(st.position, false);
+    const raw = st.position + ((Date.now() - st.stamp) / 1000) * st.speed;
+    return this.smoothTime(Math.min(st.duration || 1e9, raw), true);
   }
 
   get duration() {
@@ -111,15 +157,18 @@ class NativeBackend extends Backend {
   }
 
   get paused() {
-    return !this.state.playing && !this.state.playWhenReady;
+    // 1 = nichts geladen/Fehler, 4 = Warteschlange zu Ende
+    const st = this.state;
+    return !st.playing && (!st.playWhenReady || st.state === 4 || st.state === 1);
   }
 
   async setQueue(songs, index, { play = true, position = 0 } = {}) {
     this.queue = songs;
     this.index = index;
+    this.switchState(play, position);
     this.emit('track', this.current);
     await FishPlayer.setQueue({
-      items: songs.map((s) => ({ id: s.id, uri: s.uri, title: s.title, artist: s.artist || '', album: s.album || '' })),
+      items: songs.map(toItem),
       index,
       position: Math.round(position * 1000),
       play,
@@ -128,8 +177,15 @@ class NativeBackend extends Backend {
     this.applyEffects();
   }
 
+  // Reihenfolge rund um den laufenden Song ändern – die Musik läuft dabei weiter
+  async updateQueue(songs, index) {
+    this.queue = songs;
+    this.index = index;
+    await FishPlayer.updateQueue({ items: songs.map(toItem), index }).catch(() => {});
+  }
+
   // App neu geöffnet: läuft schon etwas im Hintergrunddienst, wird die Warteschlange übernommen
-  async adoptQueue(songs, lastId) {
+  async adoptQueue(songs, lastId, position = 0) {
     const st = await FishPlayer.getState().catch(() => null);
     if (st?.ready && st.count > 0 && st.id) {
       const i = songs.findIndex((s) => s.id === st.id);
@@ -138,20 +194,27 @@ class NativeBackend extends Backend {
         this.index = i;
         this.onState(st);
         this.emit('track', this.current);
+        // fehlen inzwischen Songs, die Liste in Android angleichen (sonst springt „Weiter“ falsch)
+        if (songs.length !== st.count) await this.updateQueue(songs, i);
         return;
       }
+      if (st.playing) return; // fremde Warteschlange läuft: nicht unterbrechen
     }
     const i = Math.max(0, songs.findIndex((s) => s.id === lastId));
-    await this.setQueue(songs, i, { play: false });
+    await this.setQueue(songs, i, { play: false, position: songs[i]?.id === lastId ? position : 0 });
   }
 
   play() {
     this.state.playWhenReady = true;
+    if (this.state.state === 4 || this.state.state === 1) this.state.state = 2;
+    this.syncPaused();
     return FishPlayer.play();
   }
 
   pause() {
-    this.state.playWhenReady = false;
+    // Position einfrieren, damit die Anzeige nicht bis zur Android-Antwort weiterläuft
+    this.state = { ...this.state, position: this.currentTime, stamp: Date.now(), playing: false, playWhenReady: false };
+    this.syncPaused();
     return FishPlayer.pause();
   }
 
@@ -164,13 +227,14 @@ class NativeBackend extends Backend {
   skipTo(i) {
     if (i < 0 || i >= this.queue.length) return;
     this.index = i;
+    this.switchState(true);
     this.emit('track', this.current);
     return FishPlayer.skipTo({ index: i });
   }
 
-  setRepeatOne(on) {
-    this.repeatOne = on;
-    FishPlayer.setRepeat({ one: on });
+  setRepeat(mode) {
+    this.repeat = mode;
+    FishPlayer.setRepeat({ mode });
   }
 
   setTempo(rate) {
@@ -207,21 +271,23 @@ class NativeBackend extends Backend {
       const L = this.live;
       L.energy *= 0.95;
       L.bass *= 0.9;
+      L.mid *= 0.9;
       L.treble *= 0.9;
       L.beat = false;
     }
-    return this.live;
+    return this.takeLive();
   }
 
+  // Datei als Blob (lange Mixe können so stückweise gelesen werden)
   async audioData(song) {
     const res = await fetch(Capacitor.convertFileSrc(song.uri));
     if (!res.ok) throw new Error(`Datei nicht lesbar (${res.status})`);
-    return res.arrayBuffer();
+    return res.blob();
   }
 
   setArtwork(dataUrl) {
     if (!dataUrl) return;
-    FishPlayer.setArtwork({ base64: dataUrl.split(',')[1], index: this.index }).catch(() => {});
+    FishPlayer.setArtwork({ base64: dataUrl.split(',')[1] }).catch(() => {});
   }
 
   setPip(enabled) {
@@ -240,17 +306,16 @@ class WebBackend extends Backend {
     e.addEventListener('play', () => this.emit('play'));
     e.addEventListener('pause', () => this.emit('pause'));
     e.addEventListener('ended', () => {
-      if (this.repeatOne) {
+      if (this.repeat === 'one') {
         e.seek(0);
         e.play();
-      } else if (this.index < this.queue.length - 1) this.skipTo(this.index + 1);
-      else this.emit('queueend');
+      } else this.next();
     });
-    e.addEventListener('error', () => this.emit('error'));
+    e.addEventListener('error', () => this.emit('error', this.current?.title));
   }
 
   get currentTime() {
-    return this.engine.currentTime;
+    return this.smoothTime(this.engine.currentTime, !this.engine.paused);
   }
   get duration() {
     return this.engine.duration;
@@ -274,9 +339,9 @@ class WebBackend extends Backend {
     if (play) await this.engine.play();
   }
 
-  async adoptQueue(songs, lastId) {
+  async adoptQueue(songs, lastId, position = 0) {
     const i = Math.max(0, songs.findIndex((s) => s.id === lastId));
-    await this.setQueue(songs, i, { play: false });
+    await this.setQueue(songs, i, { play: false, position: songs[i]?.id === lastId ? position : 0 });
   }
 
   play() {
@@ -292,8 +357,12 @@ class WebBackend extends Backend {
     if (i < 0 || i >= this.queue.length) return;
     return this.loadIndex(i, true);
   }
-  setRepeatOne(on) {
-    this.repeatOne = on;
+  setRepeat(mode) {
+    this.repeat = mode;
+  }
+  updateQueue(songs, index) {
+    this.queue = songs;
+    this.index = index;
   }
   setTempo(r) {
     this.tempo = r;
@@ -320,7 +389,7 @@ class WebBackend extends Backend {
     return this.engine.features();
   }
   async audioData(song) {
-    return song.blob.arrayBuffer();
+    return song.blob;
   }
   setArtwork() {}
   setPip() {}
